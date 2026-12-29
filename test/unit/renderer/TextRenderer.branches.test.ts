@@ -928,13 +928,13 @@ describe('TextRenderer — branch coverage (uncovered paths)', () => {
       expect(span!.style.fontKerning).toBe('none');
     });
 
-    it('applies kern="0" to always enable kerning', () => {
+    it('uses kern="0" to disable kerning in PowerPoint', () => {
       const body = makeTextBody({
         paragraphs: [
           {
             runs: [
               {
-                text: 'Always kern',
+                text: 'No kern',
                 properties: xmlNode(`<rPr kern="0" sz="800"/>`),
               },
             ],
@@ -944,8 +944,7 @@ describe('TextRenderer — branch coverage (uncovered paths)', () => {
       });
       const container = renderToContainer(body);
       const span = container.querySelector('span');
-      // kern=0 means always kern (8pt >= 0pt)
-      expect(span!.style.fontKerning).toBe('normal');
+      expect(span!.style.fontKerning).toBe('none');
     });
   });
 

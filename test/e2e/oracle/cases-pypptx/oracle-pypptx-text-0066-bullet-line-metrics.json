@@ -1,0 +1,33 @@
+{
+  "name": "oracle-pypptx-text-0066-bullet-line-metrics",
+  "generator": "python-pptx",
+  "slides": [
+    {
+      "nodes": [
+        {
+          "kind": "pypptx-generated"
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "kind": "pypptx-generated"
+        }
+      ]
+    }
+  ],
+  "coverage": {
+    "oracle": "native-powerpoint",
+    "requiredFonts": [
+      "Arial",
+      "Times New Roman"
+    ],
+    "features": [
+      "text.bullet.font-independent-line-height",
+      "text.bullet.oversized-marker",
+      "text.bullet.center-right-gutter",
+      "text.bullet.group-wrap-autofit"
+    ]
+  }
+}

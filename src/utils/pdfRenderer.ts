@@ -125,9 +125,23 @@ self.onmessage = async (e) => {
       const scale = Math.max(width / vp.width, height / vp.height);
       const svp = page.getViewport({ scale });
 
-      const canvas = new OffscreenCanvas(Math.ceil(svp.width), Math.ceil(svp.height));
+      const requestedWidth = Math.max(1, Math.ceil(svp.width));
+      const requestedHeight = Math.max(1, Math.ceil(svp.height));
+      const rasterScale = Math.min(
+        1,
+        8192 / requestedWidth,
+        8192 / requestedHeight,
+        Math.sqrt(16777216 / (requestedWidth * requestedHeight)),
+      );
+      const canvas = new OffscreenCanvas(
+        Math.max(1, Math.floor(requestedWidth * rasterScale)),
+        Math.max(1, Math.floor(requestedHeight * rasterScale)),
+      );
       const ctx = canvas.getContext('2d', { alpha: true });
-      await page.render({ canvasContext: ctx, viewport: svp, background: 'rgba(0,0,0,0)' }).promise;
+      // Fill the rounded bitmap exactly. Padding fractional viewports would be
+      // scaled back into the picture, changing thin strokes and their position.
+      const transform = [canvas.width / svp.width, 0, 0, canvas.height / svp.height, 0, 0];
+      await page.render({ canvasContext: ctx, viewport: svp, transform, background: 'rgba(0,0,0,0)' }).promise;
 
       const blob = await canvas.convertToBlob({ type: 'image/png' });
       self.postMessage({ id, blob });
@@ -285,6 +299,9 @@ export async function renderPdfToImage(
   signal?: AbortSignal,
 ): Promise<string | null> {
   if (signal?.aborted) return null;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
 
   const pdfjsUrl = resolvePdfjsUrl(pdfjs);
   const pdfWorkerUrl = resolvePdfWorkerUrl(pdfjs);

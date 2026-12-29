@@ -3243,7 +3243,7 @@ describe('renderImage', () => {
       // the dispatcher reached renderEmfPdf.
       const ctx = createEmfCtx();
       // Pre-populate the emf-pdf cache key to prove renderEmfPdf was called
-      ctx.mediaUrlCache.set('ppt/media/image1.emf:emf-pdf', 'blob:pdf-cached');
+      ctx.mediaUrlCache.set('ppt/media/image1.emf:emf-pdf:200x100', 'blob:pdf-cached');
 
       // We need parseEmfContent to return pdf type. Use vi.spyOn on the module.
       const emfModule = await import('../../../src/utils/emfParser');
@@ -3351,7 +3351,7 @@ describe('renderImage', () => {
       });
 
       const ctx = createEmfCtx();
-      ctx.mediaUrlCache.set('ppt/media/image1.emf:emf-pdf', 'blob:cached-pdf-url');
+      ctx.mediaUrlCache.set('ppt/media/image1.emf:emf-pdf:200x100', 'blob:cached-pdf-url');
 
       const node = createPicNode({ blipEmbed: 'rId1' });
       const el = renderImage(node, ctx);
@@ -3384,7 +3384,9 @@ describe('renderImage', () => {
       // Wait for async PDF rendering
       await new Promise((r) => setTimeout(r, 10));
 
-      expect(ctx.mediaUrlCache.get('ppt/media/image1.emf:emf-pdf')).toBe('blob:new-pdf-url');
+      expect(ctx.mediaUrlCache.get('ppt/media/image1.emf:emf-pdf:200x100')).toBe(
+        'blob:new-pdf-url',
+      );
       const img = el.querySelector('img') as HTMLImageElement;
       expect(img).not.toBeNull();
       expect(img.src).toContain('blob:new-pdf-url');
@@ -3483,7 +3485,7 @@ describe('renderImage', () => {
         controller.signal,
       );
       expect(revokeSpy).toHaveBeenCalledWith('blob:late-pdf-url');
-      expect(ctx.mediaUrlCache.has('ppt/media/image1.emf:emf-pdf')).toBe(false);
+      expect(ctx.mediaUrlCache.has('ppt/media/image1.emf:emf-pdf:200x100')).toBe(false);
       expect(el.querySelector('img')).toBeNull();
 
       emfSpy.mockRestore();
@@ -3507,7 +3509,7 @@ describe('renderImage', () => {
       await new Promise((r) => setTimeout(r, 10));
 
       expect(el.querySelector('img')).toBeNull();
-      expect(ctx.mediaUrlCache.has('ppt/media/image1.emf:emf-pdf')).toBe(false);
+      expect(ctx.mediaUrlCache.has('ppt/media/image1.emf:emf-pdf:200x100')).toBe(false);
 
       emfSpy.mockRestore();
       pdfSpy.mockRestore();
@@ -3702,7 +3704,7 @@ describe('renderImage', () => {
     });
   });
 
-  describe('createFillImage (tested via EMF cache hits)', () => {
+  describe('shared picture styles on EMF cache hits', () => {
     function createEmfCtx(): RenderContext {
       const ctx = createMockRenderContext();
       ctx.slide.rels.set('rId1', { type: 'image', target: 'ppt/media/image1.emf' });
@@ -3710,7 +3712,7 @@ describe('renderImage', () => {
       return ctx;
     }
 
-    it('creates img with correct styles from createFillImage via pdf cache', async () => {
+    it('creates img with correct picture styles via pdf cache', async () => {
       const emfModule = await import('../../../src/utils/emfParser');
       const spy = vi.spyOn(emfModule, 'parseEmfContent').mockReturnValue({
         type: 'pdf',
@@ -3718,7 +3720,7 @@ describe('renderImage', () => {
       });
 
       const ctx = createEmfCtx();
-      ctx.mediaUrlCache.set('ppt/media/image1.emf:emf-pdf', 'blob:test-url-123');
+      ctx.mediaUrlCache.set('ppt/media/image1.emf:emf-pdf:200x100', 'blob:test-url-123');
 
       const node = createPicNode({ blipEmbed: 'rId1' });
       const el = renderImage(node, ctx);
@@ -3735,7 +3737,7 @@ describe('renderImage', () => {
       spy.mockRestore();
     });
 
-    it('creates img with correct styles from createFillImage via bitmap cache', async () => {
+    it('creates img with correct picture styles via bitmap cache', async () => {
       const emfModule = await import('../../../src/utils/emfParser');
       const fakeImageData = {
         data: new Uint8ClampedArray(1 * 1 * 4),

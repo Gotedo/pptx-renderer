@@ -1,10 +1,13 @@
-"""Small reproducible native PowerPoint fixtures for renderer issues #36 and #37."""
+"""Small reproducible native PowerPoint fixtures for renderer issues and document regressions."""
 from copy import deepcopy
+from itertools import product
 
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_AUTO_SIZE, MSO_VERTICAL_ANCHOR, PP_ALIGN
+from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
+from lxml import etree
 
 
 def _label(shapes, text, x, y, w=3.0, h=0.8, preset=MSO_SHAPE.RECTANGLE,
@@ -66,6 +69,137 @@ def _build_preset_text_rectangles(prs):
     group.height = Inches(2.0)
 
 
+def _kerning_sample(shapes, name, x, y, size, kern, *, fit="noAutofit", wrap="none"):
+    shape = shapes.add_textbox(Inches(x), Inches(y), Inches(3.7), Inches(1.2))
+    shape.name = name
+    tf = shape.text_frame
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    body_pr = tf._txBody.find(qn("a:bodyPr"))
+    body_pr.set("wrap", wrap)
+    for child in list(body_pr):
+        if child.tag in {qn("a:noAutofit"), qn("a:spAutoFit"), qn("a:normAutofit")}:
+            body_pr.remove(child)
+    etree.SubElement(body_pr, qn(f"a:{fit}"))
+    p = tf.paragraphs[0]
+    p.font.name = "Arial"
+    p.font.size = Pt(size)
+    p.font.color.rgb = RGBColor(0, 0, 0)
+    # Every explicit zero must override this inherited, positive threshold.
+    p.font._element.set("kern", "1200")
+    run = p.add_run()
+    run.text = "AVATAR To WA" if wrap == "none" else "AVATAR To WA AVATAR To WA AVATAR To WA"
+    if kern is not None:
+        run.font._element.set("kern", str(kern))
+    run.font._element.set("spc", "100")
+    return shape
+
+
+def _build_kerning_thresholds(prs):
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    for row, size in enumerate([10, 12, 24]):
+        for column, kern in enumerate([0, 1, 1200, 2400]):
+            _kerning_sample(slide.shapes, f"{size}pt kern={kern}",
+                            0.35 + column * 3.25, 0.5 + row * 2.1, size, kern)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    for column, fit in enumerate(["noAutofit", "spAutoFit", "normAutofit"]):
+        for row, kern in enumerate([0, None]):
+            group = slide.shapes.add_group_shape()
+            _kerning_sample(group.shapes, f"{fit} inherited={kern is None}",
+                            0.4 + column * 4.25, 0.5 + row * 3.0, 24, kern,
+                            fit=fit, wrap="square")
+
+
+def _bullet_metrics_sample(shapes, name, x, y, *, alignment, bullet_font="Arial",
+                           bullet_size=100000, fit="noAutofit", wrapped=False):
+    shape = shapes.add_textbox(Inches(x), Inches(y), Inches(3.7), Inches(2.2))
+    shape.name = name
+    tf = shape.text_frame
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    tf.vertical_anchor = MSO_VERTICAL_ANCHOR.MIDDLE
+    body_pr = tf._txBody.find(qn("a:bodyPr"))
+    body_pr.set("wrap", "square")
+    for child in list(body_pr):
+        if child.tag in {qn("a:noAutofit"), qn("a:spAutoFit"), qn("a:normAutofit")}:
+            body_pr.remove(child)
+    etree.SubElement(body_pr, qn(f"a:{fit}"))
+    for index, text in enumerate(["First instruction", "Bullet instruction" + (
+            " wraps through several words in this paragraph" if wrapped else ""),
+            "Following instruction"]):
+        p = tf.paragraphs[0] if index == 0 else tf.add_paragraph()
+        p.text = text
+        p.alignment = alignment
+        p.line_spacing = 1.3
+        p.font.name = "Arial"
+        p.font.size = Pt(12)
+        p.font.color.rgb = RGBColor(0, 0, 0)
+        props = p._p.get_or_add_pPr()
+        if index == 1:
+            props.set("marL", "171450")
+            props.set("indent", "-171450")
+            for tag, key, value in [("buSzPct", "val", str(bullet_size)),
+                                    ("buFont", "typeface", bullet_font),
+                                    ("buChar", "char", "•")]:
+                element = etree.Element(qn(f"a:{tag}"))
+                element.set(key, value)
+                props.insert_element_before(element, "a:defRPr")
+        else:
+            props.insert_element_before(etree.Element(qn("a:buNone")), "a:defRPr")
+
+
+def _build_bullet_line_metrics(prs):
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    for row, alignment in enumerate([PP_ALIGN.CENTER, PP_ALIGN.RIGHT]):
+        for column, (font, size) in enumerate([("Arial", 100000),
+                                                ("Times New Roman", 100000),
+                                                ("Arial", 200000)]):
+            _bullet_metrics_sample(slide.shapes, f"Bullet {font} {size} {alignment}",
+                                   0.4 + column * 4.25, 0.6 + row * 3.1,
+                                   alignment=alignment, bullet_font=font, bullet_size=size)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    for column, fit in enumerate(["noAutofit", "spAutoFit", "normAutofit"]):
+        for row, alignment in enumerate([PP_ALIGN.LEFT, PP_ALIGN.CENTER]):
+            group = slide.shapes.add_group_shape()
+            _bullet_metrics_sample(group.shapes, f"Grouped bullet {fit} {alignment}",
+                                   0.4 + column * 4.25, 0.6 + row * 3.1,
+                                   alignment=alignment, bullet_size=200000,
+                                   fit=fit, wrapped=True)
+
+
+def _build_glyph_rasterization(prs):
+    # Avoid a 1279.968px source being stretched to a 1280px native PNG.
+    prs.slide_width = Inches(40 / 3)
+    prs.slide_height = Inches(7.5)
+    # Keep advances, pixel font-em rounding and paint color independently visible.
+    # Repeated straight stems expose placement changes without relying on SSIM alone.
+    for page, sizes in enumerate([(10, 25), (10.25, 25.25)]):
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        samples = product(["Arial", "Times New Roman"], sizes,
+                          ["FF0000", "000000"], [0, 100])
+        for index, (family, size, color, spacing) in enumerate(samples):
+            column, row = divmod(index, 8)
+            shape = slide.shapes.add_textbox(
+                Inches(0.2 + column * 6.65), Inches(0.15 + row * 0.84),
+                Inches(6.35), Inches(0.78))
+            shape.name = f"Glyph {page}-{index:02d} {family} {size}pt {color} spc={spacing}"
+            tf = shape.text_frame
+            tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+            tf.auto_size = MSO_AUTO_SIZE.NONE
+            tf.word_wrap = False
+            body_pr = tf._txBody.find(qn("a:bodyPr"))
+            body_pr.set("horzOverflow", "overflow")
+            body_pr.set("vertOverflow", "overflow")
+            paragraph = tf.paragraphs[0]
+            paragraph.alignment = PP_ALIGN.LEFT
+            run = paragraph.add_run()
+            run.text = f"G{index:02d} HHHH IIII AVATAR To WA"
+            run.font.name = family
+            run.font.size = Pt(size)
+            run.font.bold = run.font.italic = False
+            run.font.color.rgb = RGBColor.from_string(color)
+            run.font._element.set("kern", "0")
+            run.font._element.set("spc", str(spacing))
+
+
 def issue_case_definitions():
     return [
         {
@@ -85,6 +219,40 @@ def issue_case_definitions():
                 "oracle": "native-powerpoint",
                 "requiredFonts": ["Arial"],
                 "features": ["text.preset-rectangle", "text.anchor.top-center-bottom", "text.preset-rectangle.group-scale"],
+            },
+        },
+        {
+            "name": "oracle-pypptx-text-0065-kerning-thresholds",
+            "build_fn": _build_kerning_thresholds,
+            "slide_count": 2,
+            "coverage": {
+                "oracle": "native-powerpoint",
+                "requiredFonts": ["Arial"],
+                "features": ["text.kerning.zero-disables", "text.kerning.positive-threshold",
+                             "text.kerning.inherited-override", "text.kerning.group-wrap-autofit"],
+            },
+        },
+        {
+            "name": "oracle-pypptx-text-0066-bullet-line-metrics",
+            "build_fn": _build_bullet_line_metrics,
+            "slide_count": 2,
+            "coverage": {
+                "oracle": "native-powerpoint",
+                "requiredFonts": ["Arial", "Times New Roman"],
+                "features": ["text.bullet.font-independent-line-height",
+                             "text.bullet.oversized-marker", "text.bullet.center-right-gutter",
+                             "text.bullet.group-wrap-autofit"],
+            },
+        },
+        {
+            "name": "oracle-pypptx-text-0067-glyph-advance-rasterization",
+            "build_fn": _build_glyph_rasterization,
+            "slide_count": 2,
+            "coverage": {
+                "oracle": "native-powerpoint",
+                "requiredFonts": ["Arial", "Times New Roman"],
+                "features": ["text.glyph.advance-grid", "text.glyph.fractional-font-em",
+                             "text.glyph.color-antialiasing", "text.glyph.tracking-after-advance"],
             },
         },
     ]

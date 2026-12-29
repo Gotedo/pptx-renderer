@@ -267,6 +267,14 @@ const viewer = new PptxViewer(container, {
 });
 ```
 
+When a font needs native line metrics, supply all three percentage descriptors:
+`ascentOverride`, `descentOverride`, and `lineGapOverride`. Their sum defines the line unit
+for horizontal default and percentage DrawingML spacing. For example, measured overrides of `102.5%`,
+`17.5%`, and `0%` give a `1.2em` unit, so 130% spacing becomes `1.56em`. Derive these values
+from the actual font and verify them against PowerPoint; font families have different metrics.
+Partial overrides retain the existing spacing conversion. Failed loads fall back to the existing
+font cascade, and line-unit lookup remains scoped to the supplied configuration.
+
 #### Instance Methods
 
 ```ts

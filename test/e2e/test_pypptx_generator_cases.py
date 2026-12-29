@@ -160,10 +160,87 @@ def test_cjk_text_layout_matrix_is_registered():
         "oracle-pypptx-text-0062-vertical-mode-matrix",
         "oracle-pypptx-text-0063-unlinked-placeholder-idx-collision",
         "oracle-pypptx-text-0064-preset-text-rectangles",
+        "oracle-pypptx-text-0065-kerning-thresholds",
+        "oracle-pypptx-text-0066-bullet-line-metrics",
+        "oracle-pypptx-text-0067-glyph-advance-rasterization",
     }
 
     assert expected_names.issubset(text_names)
-    assert len(text_names) == 64
+    assert len(text_names) == 67
+
+
+def test_kerning_matrix_preserves_zero_overrides_and_positive_thresholds(tmp_path: Path):
+    generator = _load_generator_module()
+    case = next(c for c in generator._build_all_case_defs()
+                if c["name"] == "oracle-pypptx-text-0065-kerning-thresholds")
+    source = tmp_path / "source.pptx"
+    generator._generate_pptx(case, source)
+    ns = {"p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+          "a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+    with ZipFile(source) as zf:
+        first = etree.fromstring(zf.read("ppt/slides/slide1.xml"))
+        second = etree.fromstring(zf.read("ppt/slides/slide2.xml"))
+    assert len(first.xpath(".//p:sp", namespaces=ns)) == 12
+    assert set(first.xpath(".//a:rPr/@kern", namespaces=ns)) == {"0", "1", "1200", "2400"}
+    assert set(first.xpath(".//a:pPr/a:defRPr/@kern", namespaces=ns)) == {"1200"}
+    groups = second.xpath(".//p:grpSp", namespaces=ns)
+    assert len(groups) == 6
+    assert len(second.xpath(".//a:rPr[@kern='0']", namespaces=ns)) == 3
+    for mode in ("noAutofit", "spAutoFit", "normAutofit"):
+        assert len(second.xpath(f".//a:bodyPr/a:{mode}", namespaces=ns)) == 2
+
+
+def test_bullet_metrics_fixture_preserves_fonts_sizes_and_gutter_controls(tmp_path: Path):
+    generator = _load_generator_module()
+    case = next(c for c in generator._build_all_case_defs()
+                if c["name"] == "oracle-pypptx-text-0066-bullet-line-metrics")
+    source = tmp_path / "source.pptx"
+    generator._generate_pptx(case, source)
+    ns = {"p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+          "a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+    with ZipFile(source) as zf:
+        first = etree.fromstring(zf.read("ppt/slides/slide1.xml"))
+        second = etree.fromstring(zf.read("ppt/slides/slide2.xml"))
+    assert len(first.xpath(".//a:buChar", namespaces=ns)) == 6
+    assert set(first.xpath(".//a:buFont/@typeface", namespaces=ns)) == {"Arial", "Times New Roman"}
+    assert set(first.xpath(".//a:buSzPct/@val", namespaces=ns)) == {"100000", "200000"}
+    assert set(first.xpath(".//a:pPr[a:buChar]/@indent", namespaces=ns)) == {"-171450"}
+    assert len(second.xpath(".//p:grpSp", namespaces=ns)) == 6
+    for mode in ("noAutofit", "spAutoFit", "normAutofit"):
+        assert len(second.xpath(f".//a:bodyPr/a:{mode}", namespaces=ns)) == 2
+
+
+def test_glyph_raster_fixture_preserves_fractional_sizes_colors_and_tracking(tmp_path: Path):
+    generator = _load_generator_module()
+    case = next(c for c in generator._build_all_case_defs()
+                if c["name"] == "oracle-pypptx-text-0067-glyph-advance-rasterization")
+    source = tmp_path / "source.pptx"
+    generator._generate_pptx(case, source)
+    ns = {"p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+          "a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+    with ZipFile(source) as zf:
+        size = etree.fromstring(zf.read("ppt/presentation.xml")).find("{" + ns["p"] + "}sldSz")
+        assert size.get("cx") == "12192000"
+        assert size.get("cy") == "6858000"
+        for page, sizes in [(1, {"1000", "2500"}), (2, {"1025", "2525"})]:
+            slide = etree.fromstring(zf.read(f"ppt/slides/slide{page}.xml"))
+            runs = slide.xpath(".//a:r", namespaces=ns)
+            assert len(runs) == 16
+            assert set(slide.xpath(".//a:rPr/@sz", namespaces=ns)) == sizes
+            assert set(slide.xpath(".//a:rPr/@kern", namespaces=ns)) == {"0"}
+            assert set(slide.xpath(".//a:rPr/@spc", namespaces=ns)) == {"0", "100"}
+            assert set(slide.xpath(".//a:rPr/a:latin/@typeface", namespaces=ns)) == {
+                "Arial", "Times New Roman"}
+            assert set(slide.xpath(".//a:rPr/a:solidFill/a:srgbClr/@val", namespaces=ns)) == {
+                "FF0000", "000000"}
+            for run in runs:
+                assert "HHHH IIII AVATAR To WA" in run.find("{" + ns["a"] + "}t").text
+            bodies = slide.xpath(".//p:txBody/a:bodyPr", namespaces=ns)
+            assert len(bodies) == 16
+            for body in bodies:
+                assert body.get("wrap") == "none"
+                assert all(body.get(inset) == "0" for inset in ("lIns", "rIns", "tIns", "bIns"))
+                assert len(body.findall("{" + ns["a"] + "}noAutofit")) == 1
 
 
 def test_cjk_text_layout_matrix_serializes_autofit_and_spacing_ooxml(tmp_path: Path):

@@ -244,6 +244,8 @@ export function renderSlide(
     abortController.signal,
   );
   ctx.asyncTasks = asyncTasks;
+  ctx.fontLineHeightUnit = configuredFontUse.lineHeightUnit;
+  ctx.configuredFontsReady = configuredFontUse.ready;
   ctx.externalMedia = options?.externalMedia ?? 'allow';
   if (options?.onNavigate) {
     ctx.onNavigate = options.onNavigate;

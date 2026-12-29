@@ -12,6 +12,7 @@ import type { EChartsType } from 'echarts/core';
 import type { PdfjsConfig } from '../utils/pdfRenderer';
 import type { AffineMatrix } from './coordinateTransform';
 import type { ExternalMediaPolicy } from '../utils/urlSafety';
+import type { FontLineHeightUnitResolver } from './ConfiguredFontLoader';
 
 export interface RenderContext {
   presentation: PresentationData;
@@ -31,6 +32,10 @@ export interface RenderContext {
   colorCache: Map<string, { color: string; alpha: number }>;
   /** Async media/rendering work that callers may await before screenshot/export. */
   asyncTasks?: Promise<void>[];
+  /** Explicit host FontFace metrics, scoped to this render's configured faces. */
+  fontLineHeightUnit?: FontLineHeightUnitResolver;
+  /** Font settlement lets metric-dependent styles fall back after a failed load. */
+  configuredFontsReady?: Promise<void>;
   /** Presentation-specific embedded CSS families referenced by this render. */
   usedEmbeddedFontFamilies?: Set<string>;
   /** Aborted when the owning slide is disposed; async renderers must stop late writes. */

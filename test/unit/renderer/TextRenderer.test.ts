@@ -1741,14 +1741,20 @@ describe('TextRenderer — renderTextBody', () => {
       expect(span!.style.fontVariant).toBe('small-caps');
     });
 
-    it('applies kerning when kern is set', () => {
+    it.each([
+      { kern: 0, size: 24, expected: 'none' },
+      { kern: 1200, size: 10, expected: 'none' },
+      { kern: 1200, size: 12, expected: 'normal' },
+      { kern: 1200, size: 24, expected: 'normal' },
+      { kern: 1, size: 10, expected: 'normal' },
+    ])('resolves PowerPoint kerning for $size pt and kern=$kern', ({ kern, size, expected }) => {
       const body = makeTextBody({
         paragraphs: [
           {
             runs: [
               {
                 text: 'Kerned',
-                properties: xmlNode('<rPr kern="0" sz="2400"/>'),
+                properties: xmlNode(`<rPr kern="${kern}" sz="${size * 100}"/>`),
               },
             ],
             level: 0,
@@ -1757,7 +1763,17 @@ describe('TextRenderer — renderTextBody', () => {
       });
       const container = renderToContainer(body);
       const span = container.querySelector('span');
-      expect(span!.style.fontKerning).toBe('normal');
+      expect(span!.style.fontKerning).toBe(expected);
+    });
+
+    it('lets a zero run kerning value disable inherited paragraph kerning (Biotherm)', () => {
+      const body = makeTextBody({
+        listStyle: '<lstStyle><lvl1pPr><defRPr kern="1200" sz="2400"/></lvl1pPr></lstStyle>',
+        paragraphs: [
+          { level: 0, runs: [{ text: 'AVATAR', properties: xmlNode('<rPr kern="0"/>') }] },
+        ],
+      });
+      expect(renderToContainer(body).querySelector('span')!.style.fontKerning).toBe('none');
     });
 
     it('reduces font size for super/subscript with large shift', () => {
@@ -2288,6 +2304,28 @@ describe('TextRenderer — renderTextBody', () => {
   });
 
   describe('endParaRPr trailing line height', () => {
+    it.each([undefined, '<endParaRPr lang="en-US"/>'])(
+      'preserves a terminal soft-break line when its paragraph mark has no explicit size (%s)',
+      (endProperties) => {
+        const body = makeTextBody({
+          listStyle:
+            '<lstStyle><lvl1pPr><defRPr sz="1200"><latin typeface="Arial"/></defRPr></lvl1pPr></lstStyle>',
+          paragraphs: [
+            {
+              runs: [{ text: 'Label' }, { text: '\n' }],
+              level: 0,
+              endParaRPr: endProperties ? xmlNode(endProperties) : undefined,
+            },
+          ],
+        });
+        const paragraph = renderToContainer(body).firstElementChild as HTMLElement;
+        const spacer = paragraph.lastElementChild as HTMLElement;
+        expect(spacer.textContent).toBe('\u200B');
+        expect(spacer.style.fontSize).toBe('12pt');
+        expect(spacer.style.fontFamily).toContain('Arial');
+      },
+    );
+
     it('preserves soft-break run metrics without replacing the visible paragraph strut', () => {
       const body = makeTextBody({
         paragraphs: [

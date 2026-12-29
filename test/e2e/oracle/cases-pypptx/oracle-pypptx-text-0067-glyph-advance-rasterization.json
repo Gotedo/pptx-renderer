@@ -1,0 +1,33 @@
+{
+  "name": "oracle-pypptx-text-0067-glyph-advance-rasterization",
+  "generator": "python-pptx",
+  "slides": [
+    {
+      "nodes": [
+        {
+          "kind": "pypptx-generated"
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "kind": "pypptx-generated"
+        }
+      ]
+    }
+  ],
+  "coverage": {
+    "oracle": "native-powerpoint",
+    "requiredFonts": [
+      "Arial",
+      "Times New Roman"
+    ],
+    "features": [
+      "text.glyph.advance-grid",
+      "text.glyph.fractional-font-em",
+      "text.glyph.color-antialiasing",
+      "text.glyph.tracking-after-advance"
+    ]
+  }
+}

@@ -5,14 +5,25 @@ export interface FontFaceConfig {
   family: string;
   /** A FontFace CSS source such as `url(...)`/`local(...)`, or decoded font bytes. */
   source: string | ArrayBuffer | Uint8Array<ArrayBuffer>;
-  /** Optional weight/style/stretch and other native FontFace descriptors. */
+  /** Optional native FontFace descriptors. Complete percentage ascent/descent/gap
+   * overrides also define the line unit used for DrawingML percentage spacing. */
   descriptors?: FontFaceDescriptors;
 }
+
+export type FontLineHeightUnitResolver = (
+  family: string,
+  bold: boolean,
+  italic: boolean,
+) => number | undefined;
 
 interface LoadedFace {
   fontFace: FontFace;
   ready: Promise<void>;
   registered: boolean;
+  family: string;
+  weight: [number, number];
+  italic: boolean;
+  lineHeightUnit: number | undefined;
 }
 
 interface LoadedConfig {
@@ -22,10 +33,56 @@ interface LoadedConfig {
 
 interface ConfiguredFontUse {
   ready: Promise<void>;
+  lineHeightUnit: FontLineHeightUnitResolver;
   dispose(): void;
 }
 
 const loadedByConfig = new WeakMap<readonly FontFaceConfig[], LoadedConfig>();
+
+function familyKey(family: string): string {
+  return family
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .toLowerCase();
+}
+
+function percentage(value: string | undefined): number | undefined {
+  if (!value || !/^\d+(?:\.\d+)?%$/.test(value.trim())) return undefined;
+  const number = parseFloat(value);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+function explicitLineHeightUnit(descriptors: FontFaceDescriptors | undefined): number | undefined {
+  const ascent = percentage(descriptors?.ascentOverride);
+  const descent = percentage(descriptors?.descentOverride);
+  const gap = percentage(descriptors?.lineGapOverride);
+  if (ascent === undefined || descent === undefined || gap === undefined) return undefined;
+  const unit = (ascent + descent + gap) / 100;
+  return unit > 0 && Number.isFinite(unit) ? unit : undefined;
+}
+
+function weightRange(value = 'normal'): [number, number] {
+  if (value === 'normal') return [400, 400];
+  if (value === 'bold') return [700, 700];
+  const weights = value.trim().split(/\s+/).map(Number);
+  return [weights[0], weights[1] ?? weights[0]];
+}
+
+function findLineHeightUnit(
+  faces: LoadedFace[],
+  family: string,
+  bold: boolean,
+  italic: boolean,
+): number | undefined {
+  const matching = faces.filter((face) => face.registered && face.family === familyKey(family));
+  if (!matching.length) return undefined;
+  const target = bold ? 700 : 400;
+  const distance = (face: LoadedFace): number =>
+    (face.italic === italic ? 0 : 10000) +
+    Math.max(face.weight[0] - target, target - face.weight[1], 0);
+  const selected = matching.reduce((best, face) => (distance(face) < distance(best) ? face : best));
+  return selected.lineHeightUnit;
+}
 
 function normalizeSource(source: FontFaceConfig['source']): string | BufferSource {
   if (!(source instanceof Uint8Array)) return source;
@@ -57,6 +114,10 @@ function createLoadedFace(config: FontFaceConfig): LoadedFace | undefined {
     fontFace,
     registered: true,
     ready: Promise.resolve(),
+    family: familyKey(config.family),
+    weight: weightRange(config.descriptors?.weight),
+    italic: /^(?:italic|oblique)/.test(config.descriptors?.style ?? ''),
+    lineHeightUnit: explicitLineHeightUnit(fontFace),
   };
   try {
     loaded.ready = fontFace.load().then(
@@ -82,7 +143,7 @@ export function useConfiguredFonts(
     typeof document === 'undefined' ||
     !document.fonts
   ) {
-    return { ready: Promise.resolve(), dispose() {} };
+    return { ready: Promise.resolve(), lineHeightUnit: () => undefined, dispose() {} };
   }
 
   let loaded = loadedByConfig.get(config);
@@ -101,6 +162,8 @@ export function useConfiguredFonts(
   let disposed = false;
   return {
     ready: Promise.allSettled(loaded.faces.map((face) => face.ready)).then(() => undefined),
+    lineHeightUnit: (family, bold, italic) =>
+      disposed ? undefined : findLineHeightUnit(loaded.faces, family, bold, italic),
     dispose(): void {
       if (disposed) return;
       disposed = true;

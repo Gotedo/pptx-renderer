@@ -167,6 +167,12 @@ const FONT_FAMILY_ALIASES: Record<string, string[]> = {
   ],
   aptos: ['Aptos', 'system-ui', 'Arial', 'Helvetica', 'sans-serif'],
   'aptos display': ['Aptos Display', 'Aptos', 'system-ui', 'Arial', 'Helvetica', 'sans-serif'],
+  // Office substitutes these vendor-specific family names with Futura on macOS.
+  // Keep an installed/embedded original first; otherwise CSS defaults to a serif face.
+  'futura lt pro book': ['Futura LT Pro Book', 'Futura', 'sans-serif'],
+  'futura lt pro medium': ['Futura LT Pro Medium', 'Futura', 'sans-serif'],
+  'futura std book': ['Futura Std Book', 'Futura', 'sans-serif'],
+  'futura std medium': ['Futura Std Medium', 'Futura', 'sans-serif'],
   'microsoft yahei': ['Microsoft YaHei', '微软雅黑'],
   'microsoft yahei ui': ['Microsoft YaHei UI', 'Microsoft YaHei', '微软雅黑'],
   微软雅黑: ['微软雅黑', 'Microsoft YaHei'],

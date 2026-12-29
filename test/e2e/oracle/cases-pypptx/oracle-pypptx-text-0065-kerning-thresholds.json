@@ -1,0 +1,32 @@
+{
+  "name": "oracle-pypptx-text-0065-kerning-thresholds",
+  "generator": "python-pptx",
+  "slides": [
+    {
+      "nodes": [
+        {
+          "kind": "pypptx-generated"
+        }
+      ]
+    },
+    {
+      "nodes": [
+        {
+          "kind": "pypptx-generated"
+        }
+      ]
+    }
+  ],
+  "coverage": {
+    "oracle": "native-powerpoint",
+    "requiredFonts": [
+      "Arial"
+    ],
+    "features": [
+      "text.kerning.zero-disables",
+      "text.kerning.positive-threshold",
+      "text.kerning.inherited-override",
+      "text.kerning.group-wrap-autofit"
+    ]
+  }
+}

@@ -1105,7 +1105,7 @@ function renderEmf(
     case 'pdf':
       return renderEmfPdf(content.data, wrapper, node, ctx, mediaPath);
     case 'bitmap':
-      return renderEmfBitmap(content.imageData, wrapper, ctx, mediaPath);
+      return renderEmfBitmap(content.imageData, wrapper, node, ctx, mediaPath);
     case 'empty':
       // Render nothing — transparent placeholder
       break;
@@ -1128,14 +1128,17 @@ function renderEmfPdf(
   ctx: RenderContext,
   mediaPath: string,
 ): void | Promise<void> {
-  const cacheKey = `${mediaPath}:emf-pdf`;
+  // The decoded PDF represents the entire source picture, before srcRect crop.
+  // Negative crop values add padding; they must not enlarge the source strokes.
+  const size = getEmfPdfRenderSize(node);
+  const cacheKey = `${mediaPath}:emf-pdf:${size.w}x${size.h}`;
   const cached = ctx.mediaUrlCache.get(cacheKey);
   if (cached) {
-    wrapper.appendChild(createFillImage(cached));
+    renderImageUrl(node, ctx, wrapper, cached);
     return;
   }
 
-  const task = renderPdfToImage(pdfData, node.size.w, node.size.h, ctx.pdfjs, ctx.signal)
+  const task = renderPdfToImage(pdfData, size.w, size.h, ctx.pdfjs, ctx.signal)
     .then((url) => {
       if (!url) return;
       if (ctx.signal?.aborted) {
@@ -1145,10 +1148,10 @@ function renderEmfPdf(
       const existing = ctx.mediaUrlCache.get(cacheKey);
       if (existing) {
         URL.revokeObjectURL(url);
-        wrapper.appendChild(createFillImage(existing));
+        renderImageUrl(node, ctx, wrapper, existing);
       } else {
         ctx.mediaUrlCache.set(cacheKey, url);
-        wrapper.appendChild(createFillImage(url));
+        renderImageUrl(node, ctx, wrapper, url);
       }
     })
     .catch(() => {
@@ -1158,19 +1161,40 @@ function renderEmfPdf(
   return task;
 }
 
+/** Rasterize a PDF preview at the size of the uncropped source image. */
+function getEmfPdfRenderSize(node: PicNodeData): { w: number; h: number } {
+  const blipFill = node.source.child('blipFill');
+  if (blipFill.child('tile').exists()) return node.size;
+  const fillRect = blipFill.child('stretch').child('fillRect');
+  const fillRectBox = fillRect.exists() ? getFillRectBox(fillRect) : undefined;
+  let w = node.size.w * ((fillRectBox?.width ?? 100) / 100);
+  let h = node.size.h * ((fillRectBox?.height ?? 100) / 100);
+  if (node.crop) {
+    const visibleW = 1 - node.crop.left - node.crop.right;
+    const visibleH = 1 - node.crop.top - node.crop.bottom;
+    if (visibleW > 0.001 && visibleH > 0.001) {
+      w /= visibleW;
+      h /= visibleH;
+    }
+  }
+  // Match the ordinary image's CSS precision and share equivalent crop requests.
+  return { w: Number(w.toFixed(4)), h: Number(h.toFixed(4)) };
+}
+
 /**
  * Render an embedded DIB bitmap from EMF.
  */
 function renderEmfBitmap(
   imageData: ImageData,
   wrapper: HTMLElement,
+  node: PicNodeData,
   ctx: RenderContext,
   mediaPath: string,
 ): void | Promise<void> {
   const cacheKey = `${mediaPath}:emf-bitmap`;
   const cached = ctx.mediaUrlCache.get(cacheKey);
   if (cached) {
-    wrapper.appendChild(createFillImage(cached));
+    renderImageUrl(node, ctx, wrapper, cached);
     return;
   }
 
@@ -1186,7 +1210,7 @@ function renderEmfBitmap(
       if (blob && !ctx.signal?.aborted) {
         const url = ctx.mediaUrlCache.get(cacheKey) ?? URL.createObjectURL(blob);
         ctx.mediaUrlCache.set(cacheKey, url);
-        wrapper.appendChild(createFillImage(url));
+        renderImageUrl(node, ctx, wrapper, url);
       }
       resolve();
     }, 'image/png');
@@ -1195,9 +1219,7 @@ function renderEmfBitmap(
   return task;
 }
 
-/**
- * Create an <img> element that fills its container.
- */
+/** Create a full-frame poster for audio/video elements. */
 function createFillImage(url: string): HTMLImageElement {
   const img = document.createElement('img');
   img.src = url;

@@ -189,7 +189,8 @@ def _raise_interactive_timeout(exc: subprocess.TimeoutExpired, action: str):
     raise PowerPointExportError(
         f"PowerPoint {action} timed out after {exc.timeout} seconds. "
         "Keep the macOS user session unlocked and check whether PowerPoint is waiting for "
-        'a "Grant File Access" or macro-security dialog.'
+        'a "Grant File Access", macro-security dialog, or the "Open new and recent files" '
+        'startup chooser. Dismiss the startup chooser with Cancel before retrying.'
     ) from exc
 
 
@@ -308,7 +309,8 @@ def export_pptx_to_pdf_mac(
         error_details = (
             f"PowerPoint automation timed out after {last_error.timeout} seconds. "
             "Keep the macOS user session unlocked and check whether PowerPoint is waiting for "
-            f'a "Grant File Access" dialog for {access_dir}.'
+            f'a "Grant File Access" dialog for {access_dir}, or the "Open new and recent files" '
+            'startup chooser. Dismiss the startup chooser with Cancel before retrying.'
         )
     elif isinstance(last_error, subprocess.CalledProcessError):
         error_details = _called_process_text(last_error)

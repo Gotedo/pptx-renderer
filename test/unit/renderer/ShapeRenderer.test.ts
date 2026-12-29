@@ -347,7 +347,7 @@ describe('ShapeRenderer', () => {
     },
   );
 
-  it('keeps master text size for vertical text boxes without applying wide CSS line-height (ai-computing slide 22)', () => {
+  it('uses presentation text size for ordinary vertical text boxes without applying wide CSS line-height', () => {
     const xml = `
       <p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
             xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
@@ -402,7 +402,7 @@ describe('ShapeRenderer', () => {
     const textContainer = paragraph?.parentElement as HTMLElement | undefined;
 
     expect(span).toBeDefined();
-    expect(span!.style.fontSize).toBe('24pt');
+    expect(span!.style.fontSize).toBe('18pt');
     expect(paragraph).toBeDefined();
     expect(paragraph!.style.lineHeight).toBe('1');
     expect(paragraph!.style.wordBreak).toBe('');
@@ -3363,6 +3363,12 @@ describe('ShapeRenderer', () => {
 
     try {
       const ctx = createMockRenderContext();
+      ctx.presentation.defaultTextStyle = parseXml(`
+        <p:defaultTextStyle xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <a:lvl1pPr><a:defRPr sz="2400"/></a:lvl1pPr>
+        </p:defaultTextStyle>
+      `);
       ctx.master.textStyles.otherStyle = parseXml(`
         <p:otherStyle xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
                       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">

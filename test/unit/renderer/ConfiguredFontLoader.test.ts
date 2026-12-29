@@ -8,6 +8,7 @@ function installFontMocks(
   load: () => Promise<FontFace> = async function () {
     return this as unknown as FontFace;
   },
+  metricDescriptors = true,
 ): { add: ReturnType<typeof vi.fn>; delete: ReturnType<typeof vi.fn> } {
   const fontSet = { add: vi.fn(), delete: vi.fn() };
   class MockFontFace {
@@ -18,6 +19,15 @@ function installFontMocks(
     ) {}
 
     load = load;
+    get ascentOverride() {
+      return metricDescriptors ? (this.descriptors?.ascentOverride ?? 'normal') : 'normal';
+    }
+    get descentOverride() {
+      return metricDescriptors ? (this.descriptors?.descentOverride ?? 'normal') : 'normal';
+    }
+    get lineGapOverride() {
+      return metricDescriptors ? (this.descriptors?.lineGapOverride ?? 'normal') : 'normal';
+    }
   }
   vi.stubGlobal('FontFace', MockFontFace);
   Object.defineProperty(document, 'fonts', { configurable: true, value: fontSet });
@@ -29,6 +39,113 @@ beforeEach(() => {
 });
 
 describe('ConfiguredFontLoader', () => {
+  it('keeps the fallback unit when the runtime ignores metric descriptors', () => {
+    installFontMocks(undefined, false);
+    const use = useConfiguredFonts([
+      {
+        family: 'Ignored Metrics',
+        source: 'local(Arial)',
+        descriptors: {
+          ascentOverride: '100%',
+          descentOverride: '20%',
+          lineGapOverride: '0%',
+        },
+      },
+    ]);
+    expect(use.lineHeightUnit('Ignored Metrics', false, false)).toBeUndefined();
+    use.dispose();
+  });
+
+  it('derives a line unit only from complete explicit percentage metrics', () => {
+    installFontMocks();
+    const use = useConfiguredFonts([
+      {
+        family: 'Metric Face',
+        source: 'local(Arial)',
+        descriptors: {
+          ascentOverride: '102.5%',
+          descentOverride: '17.5%',
+          lineGapOverride: '0%',
+        },
+      },
+      { family: 'Partial Face', source: 'local(Arial)', descriptors: { ascentOverride: '100%' } },
+      { family: 'Normal Face', source: 'local(Arial)' },
+    ]);
+    expect(use.lineHeightUnit('metric face', false, false)).toBe(1.2);
+    expect(use.lineHeightUnit('Partial Face', false, false)).toBeUndefined();
+    expect(use.lineHeightUnit('Normal Face', false, false)).toBeUndefined();
+    expect(use.lineHeightUnit('Unconfigured Face', false, false)).toBeUndefined();
+    use.dispose();
+  });
+
+  it('selects metric faces by family, weight and style without borrowing another configuration', () => {
+    installFontMocks();
+    const use = useConfiguredFonts([
+      {
+        family: 'Metric Face',
+        source: 'local(Arial)',
+        descriptors: {
+          weight: '400',
+          ascentOverride: '100%',
+          descentOverride: '20%',
+          lineGapOverride: '0%',
+        },
+      },
+      {
+        family: 'Metric Face',
+        source: 'local(Arial)',
+        descriptors: {
+          weight: '700',
+          ascentOverride: '110%',
+          descentOverride: '30%',
+          lineGapOverride: '0%',
+        },
+      },
+      {
+        family: 'Metric Face',
+        source: 'local(Arial)',
+        descriptors: {
+          style: 'italic',
+          ascentOverride: '100%',
+          descentOverride: '30%',
+          lineGapOverride: '0%',
+        },
+      },
+    ]);
+    const unrelated = useConfiguredFonts([{ family: 'Metric Face', source: 'local(Arial)' }]);
+    expect(use.lineHeightUnit('Metric Face', false, false)).toBe(1.2);
+    expect(use.lineHeightUnit('Metric Face', true, false)).toBe(1.4);
+    expect(use.lineHeightUnit('Metric Face', false, true)).toBe(1.3);
+    expect(unrelated.lineHeightUnit('Metric Face', false, false)).toBeUndefined();
+    use.dispose();
+    unrelated.dispose();
+  });
+
+  it('removes failed or disposed metrics while another render keeps shared metrics alive', async () => {
+    installFontMocks();
+    const config: readonly FontFaceConfig[] = [
+      {
+        family: 'Metric Face',
+        source: 'local(Arial)',
+        descriptors: { ascentOverride: '100%', descentOverride: '20%', lineGapOverride: '0%' },
+      },
+    ];
+    const first = useConfiguredFonts(config);
+    const second = useConfiguredFonts(config);
+    first.dispose();
+    expect(first.lineHeightUnit('Metric Face', false, false)).toBeUndefined();
+    expect(second.lineHeightUnit('Metric Face', false, false)).toBe(1.2);
+    second.dispose();
+    installFontMocks(async () => {
+      throw new Error('font unavailable');
+    });
+    const failed = useConfiguredFonts(config);
+    expect(failed.lineHeightUnit('Metric Face', false, false)).toBe(1.2);
+    await failed.ready;
+    expect(failed.lineHeightUnit('Metric Face', false, false)).toBeUndefined();
+    failed.dispose();
+  });
+
   it('registers host-provided regular and bold faces with their requested family', async () => {
     const fonts = installFontMocks();
     const regular = new Uint8Array([0, 1, 2, 3]);

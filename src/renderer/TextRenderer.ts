@@ -110,7 +110,11 @@ function findCompactNumericRunGroups(runs: TextRun[]): Map<number, number> {
  * Find paragraph properties at a specific indent level from a list style node.
  * Tries lvl{n}pPr (where n = level + 1), then falls back to defPPr.
  */
-function findStyleAtLevel(styleNode: SafeXmlNode | undefined, level: number): SafeXmlNode {
+function findStyleAtLevel(
+  styleNode: SafeXmlNode | undefined,
+  level: number,
+  allowDefault = true,
+): SafeXmlNode {
   if (!styleNode || !styleNode.exists()) {
     return new SafeXmlNode(null);
   }
@@ -118,7 +122,7 @@ function findStyleAtLevel(styleNode: SafeXmlNode | undefined, level: number): Sa
   const lvlNode = styleNode.child(`lvl${level + 1}pPr`);
   if (lvlNode.exists()) return lvlNode;
   // Fall back to default
-  return styleNode.child('defPPr');
+  return allowDefault ? styleNode.child('defPPr') : new SafeXmlNode(null);
 }
 
 /**
@@ -398,9 +402,11 @@ interface MergedRunStyle {
   hlinkClick?: string;
   hlinkSlideIndex?: number;
   hlinkTooltip?: string;
+  /** Office hyperlink-color extension: theme hyperlink color or the run's text fill. */
+  hyperlinkColor?: 'hlink' | 'tx';
   /** Character spacing (tracking) in points — from a:spc @val (hundredths of pt). */
   letterSpacingPt?: number;
-  /** Kerning: minimum font size (pt) for kerning; 0 = always kern. */
+  /** Kerning: minimum font size (pt) for kerning; PowerPoint treats 0 as disabled. */
   kern?: number;
   /** Text capitalization: "all" = ALL CAPS, "small" = SMALL CAPS, "none" = normal. */
   cap?: string;
@@ -547,6 +553,15 @@ function mergeRunProps(target: MergedRunStyle, rPr: SafeXmlNode, ctx: RenderCont
   // Hyperlink
   const hlinkClick = rPr.child('hlinkClick');
   if (hlinkClick.exists()) {
+    const hyperlinkColor = hlinkClick
+      .child('extLst')
+      .children('ext')
+      .find((ext) => ext.attr('uri') === '{A12FA001-AC4F-418D-AE19-62706E023703}')
+      ?.child('hlinkClr')
+      .attr('val');
+    // A newly authored hyperlink also resets a choice inherited from defRPr.
+    target.hyperlinkColor =
+      hyperlinkColor === 'tx' || hyperlinkColor === 'hlink' ? hyperlinkColor : undefined;
     // The actual target is in the slide rels, referenced by r:id.
     const rId = hlinkClick.attr('id') ?? hlinkClick.attr('r:id');
     const rel = rId ? ctx.slide.rels.get(rId) : undefined;
@@ -566,7 +581,7 @@ function mergeRunProps(target: MergedRunStyle, rPr: SafeXmlNode, ctx: RenderCont
   const spc = rPr.numAttr('spc');
   if (spc !== undefined) target.letterSpacingPt = spc / 100;
 
-  // Kerning: rPr@kern = minimum font size (hundredths of pt) to apply kerning; 0 = always
+  // Kerning: rPr@kern = minimum font size (hundredths of pt); 0 disables kerning.
   const kern = rPr.numAttr('kern');
   if (kern !== undefined) target.kern = kern / 100;
 
@@ -755,6 +770,8 @@ function shouldUseHyperlinkThemeColor(
   ctx: RenderContext,
 ): boolean {
   if (!hasRenderableHyperlink(runStyle)) return false;
+  if (runStyle.hyperlinkColor === 'tx') return false;
+  if (runStyle.hyperlinkColor === 'hlink') return true;
   if (!hasExplicitRunColor || runColorKind === 'defaultTextScheme') return true;
   if (runColorKind !== 'explicit' || !hasSrgbSolidFill(run.properties)) return false;
   return hasMatchingNonHyperlinkTextColor(run, paragraph, runStyle.color, ctx);
@@ -1241,6 +1258,8 @@ export type DrawingMLVerticalTextMode =
   | 'wordArtVertRtl';
 
 interface RenderTextBodyOptions {
+  /** Ordinary shape text uses presentation/local levels; master text styles belong to placeholders. */
+  isShapeText?: boolean;
   /** When set, used as text color when the run has no explicit color (e.g. table style tcTxStyle). */
   cellTextColor?: string;
   /** When set, applies bold from table style tcTxStyle (overrides inherited, yields to explicit run rPr). */
@@ -1261,6 +1280,24 @@ interface RenderTextBodyOptions {
   trimOuterParagraphSpacing?: boolean;
   /** Treat absolute line spacing as inter-line spacing for a single-line paragraph. */
   compactSingleLineSpacing?: boolean;
+}
+
+function resolvedTextFontStack(
+  style: MergedRunStyle,
+  properties: SafeXmlNode | undefined,
+  ctx: RenderContext,
+  cellFamily?: string | string[],
+): string[] | undefined {
+  const explicit =
+    properties?.child('latin').exists() ||
+    properties?.child('ea').exists() ||
+    properties?.child('cs').exists();
+  const family = explicit
+    ? (style.fontFamilyStack ?? style.fontFamily)
+    : (cellFamily ?? style.fontFamilyStack ?? style.fontFamily);
+  if (family) return resolveThemeFontStack(Array.isArray(family) ? family : [family], ctx);
+  const fallback = ctx.theme.minorFont.latin || ctx.theme.minorFont.ea;
+  return fallback ? [fallback] : undefined;
 }
 
 export function resolveTextFields(textBody: TextBody, ctx: RenderContext): TextBody {
@@ -1300,6 +1337,7 @@ export function renderTextBody(
   const category = getPlaceholderCategory(
     masterInfo ? { type: masterPlaceholderType(masterInfo.type) } : undefined,
   );
+  const ordinaryShapeText = options?.isShapeText === true && masterInfo === undefined;
   // ShapeRenderer may already configure fitting/vertical flow. Other callers (tables)
   // need a local whitespace boundary so host pre/nowrap does not leak into paragraphs.
   if (!container.style.whiteSpace) {
@@ -1359,7 +1397,9 @@ export function renderTextBody(
     mergeParagraphProps(merged, findStyleAtLevel(ctx.presentation.defaultTextStyle, level));
 
     // Level 2: master defaultTextStyle
-    mergeParagraphProps(merged, findStyleAtLevel(ctx.master.defaultTextStyle, level));
+    if (!ordinaryShapeText) {
+      mergeParagraphProps(merged, findStyleAtLevel(ctx.master.defaultTextStyle, level));
+    }
 
     // Level 3: master text styles by category
     const masterTextStyle =
@@ -1368,7 +1408,9 @@ export function renderTextBody(
         : category === 'body'
           ? ctx.master.textStyles.bodyStyle
           : ctx.master.textStyles.otherStyle;
-    mergeParagraphProps(merged, findStyleAtLevel(masterTextStyle, level));
+    if (!ordinaryShapeText) {
+      mergeParagraphProps(merged, findStyleAtLevel(masterTextStyle, level));
+    }
 
     // Level 4: master placeholder lstStyle
     if (masterInfo) {
@@ -1390,7 +1432,9 @@ export function renderTextBody(
     }
 
     // Level 6: shape lstStyle
-    mergeParagraphProps(merged, findStyleAtLevel(textBody.listStyle, level));
+    // PowerPoint does not use a:lstStyle/defPPr as a missing-level fallback for
+    // ordinary p:sp text. Keep that fallback for table/placeholder callers.
+    mergeParagraphProps(merged, findStyleAtLevel(textBody.listStyle, level, !ordinaryShapeText));
 
     // Level 7: paragraph pPr
     if (paragraph.properties) {
@@ -1455,6 +1499,8 @@ export function renderTextBody(
     // owns its own run properties and is styled separately in the run loop.
     const defaultRunStyle = getParagraphDefaultRunStyle(merged, ctx);
     const paragraphRunStyle = { ...defaultRunStyle };
+    if (options?.cellTextBold !== undefined) paragraphRunStyle.bold = options.cellTextBold;
+    if (options?.cellTextItalic !== undefined) paragraphRunStyle.italic = options.cellTextItalic;
     const paragraphRunProperties = firstVisibleTextRun
       ? firstVisibleTextRun.properties
       : (paragraph.runs.find((run) => run.text === '\n' && run.properties)?.properties ??
@@ -1491,6 +1537,110 @@ export function renderTextBody(
       paraDiv.style.marginBottom = `${merged.spaceAfter}pt`;
     } else if (merged.spaceAfterPct !== undefined) {
       paraDiv.style.marginBottom = `${officeLinePoints(merged.spaceAfterPct, effectiveFontSize)}pt`;
+    }
+
+    // Complete host-supplied metric overrides provide a real font line unit.
+    // Keep unconfigured fonts on the existing cascade, rather than replacing
+    // its calibrated fallback with a constant from one presentation's fonts.
+    const paragraphFonts = resolvedTextFontStack(
+      paragraphRunStyle,
+      paragraphRunProperties,
+      ctx,
+      options?.cellTextFontFamily,
+    );
+    const metricFamily = paragraphFonts?.[0];
+    let hasFontMetrics = false;
+    const metricRunStyles: {
+      element: HTMLElement;
+      fallbackWeight: string;
+      fallbackStyle: string;
+      weight: string;
+      style: string;
+    }[] = [];
+    const keepRunFontStyle = (element: HTMLElement, bold?: boolean, italic?: boolean): void => {
+      if (!hasFontMetrics) return;
+      const entry = {
+        element,
+        fallbackWeight: element.style.fontWeight,
+        fallbackStyle: element.style.fontStyle,
+        weight: bold ? 'bold' : 'normal',
+        style: italic ? 'italic' : 'normal',
+      };
+      metricRunStyles.push(entry);
+      element.style.fontWeight = entry.weight;
+      element.style.fontStyle = entry.style;
+    };
+    if (
+      metricFamily &&
+      ctx.fontLineHeightUnit &&
+      !options?.isVerticalText &&
+      !merged.lineHeightAbsolute &&
+      !paragraph.runs.some((run) => run.math)
+    ) {
+      const fallback = {
+        fontFamily: paraDiv.style.fontFamily,
+        fontWeight: paraDiv.style.fontWeight,
+        fontStyle: paraDiv.style.fontStyle,
+        lineHeight: paraDiv.style.lineHeight,
+        marginTop: paraDiv.style.marginTop,
+        marginBottom: paraDiv.style.marginBottom,
+      };
+      const applyFontMetrics = (): boolean => {
+        if (ctx.signal?.aborted) return false;
+        Object.assign(paraDiv.style, fallback);
+        hasFontMetrics = false;
+        for (const run of metricRunStyles) {
+          run.element.style.fontWeight = run.fallbackWeight;
+          run.element.style.fontStyle = run.fallbackStyle;
+        }
+        const unit = ctx.fontLineHeightUnit!(
+          metricFamily,
+          paragraphRunStyle.bold === true,
+          paragraphRunStyle.italic === true,
+        );
+        if (unit === undefined || unit <= 0 || !Number.isFinite(unit)) return false;
+        hasFontMetrics = true;
+        for (const run of metricRunStyles) {
+          run.element.style.fontWeight = run.weight;
+          run.element.style.fontStyle = run.style;
+        }
+        paraDiv.style.fontFamily = cssFontFamilyStack(paragraphFonts!);
+        paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
+        paraDiv.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
+        paraDiv.style.lineHeight = String(
+          unit * Math.max(0, (merged.lineHeightPercent ?? 1) - lnSpcReduction),
+        );
+        const linePoints = (ratio: number) => Number((ratio * effectiveFontSize * unit).toFixed(3));
+        if (
+          !trimSpaceBefore &&
+          merged.spaceBefore === undefined &&
+          merged.spaceBeforePct !== undefined
+        )
+          paraDiv.style.marginTop = `${linePoints(merged.spaceBeforePct)}pt`;
+        if (
+          !trimSpaceAfter &&
+          merged.spaceAfter === undefined &&
+          merged.spaceAfterPct !== undefined
+        )
+          paraDiv.style.marginBottom = `${linePoints(merged.spaceAfterPct)}pt`;
+        // Native text bounds include the first line's half-leading, but omit
+        // the last line's trailing half when paragraph-edge spacing is off.
+        if (
+          options?.trimOuterParagraphSpacing &&
+          paragraphIndex === textBody.paragraphs.length - 1 &&
+          (merged.lineHeightPercent ?? 1) > 1
+        ) {
+          paraDiv.style.marginBottom = `-${linePoints((merged.lineHeightPercent! - 1) / 2) * fontScale}pt`;
+        }
+        return true;
+      };
+      if (applyFontMetrics() && ctx.configuredFontsReady) {
+        const task = ctx.configuredFontsReady.then(() => {
+          applyFontMetrics();
+        });
+        ctx.asyncTasks?.push(task);
+        if (!ctx.asyncTasks) void task.catch(() => undefined);
+      }
     }
 
     // ---- Bullets ----
@@ -1532,6 +1682,32 @@ export function renderTextBody(
           bulletSpan.style.display = 'inline-block';
           bulletSpan.style.width = `${markerWidth}px`;
           bulletSpan.style.whiteSpace = 'pre';
+          if (!options?.isVerticalText) {
+            // Native bullets share the text baseline without enlarging its line
+            // box, even with a different font or a 200% bullet size. A positioned
+            // SVG paints at the zero-height gutter's baseline;
+            // line-height:0 alone still lets tall font ascenders enlarge a line.
+            const marker = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            marker.setAttribute('width', String(markerWidth));
+            // SVG disables painting for a zero-sized viewport. Give it a real
+            // viewport outside inline flow and allow the glyph to overflow it.
+            marker.setAttribute('height', '1');
+            marker.style.display = 'block';
+            marker.style.position = 'absolute';
+            marker.style.left = '0px';
+            marker.style.top = '0px';
+            marker.style.overflow = 'visible';
+            const glyph = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            glyph.setAttribute('x', '0');
+            glyph.setAttribute('y', '0');
+            glyph.setAttribute('fill', 'currentColor');
+            glyph.textContent = bulletPrefix + ' ';
+            marker.appendChild(glyph);
+            bulletSpan.replaceChildren(marker);
+            bulletSpan.style.position = 'relative';
+            bulletSpan.style.height = '0px';
+            bulletSpan.style.lineHeight = '0';
+          }
         } else {
           paraDiv.style.position = 'relative';
           bulletSpan.style.position = 'absolute';
@@ -1545,6 +1721,7 @@ export function renderTextBody(
         bulletSpan.style.fontFamily = cssFontFamilyStack(
           resolveThemeFontStack([merged.bulletFont], ctx),
         );
+        keepRunFontStyle(bulletSpan, false, false);
       }
       const bulletFontSize = merged.bulletSizePt ?? effectiveFontSize * (merged.bulletSizePct ?? 1);
       bulletSpan.style.fontSize = `${bulletFontSize * fontScale}pt`;
@@ -1571,7 +1748,7 @@ export function renderTextBody(
       }
       // Fallback: check shape's lstStyle defRPr for color (same as run fallback)
       if (bulletColor === undefined && textBody.listStyle) {
-        const lstStyleLevel = findStyleAtLevel(textBody.listStyle, level);
+        const lstStyleLevel = findStyleAtLevel(textBody.listStyle, level, !ordinaryShapeText);
         if (lstStyleLevel.exists()) {
           const lstDefRPr = lstStyleLevel.child('defRPr');
           if (lstDefRPr.exists()) {
@@ -1668,7 +1845,7 @@ export function renderTextBody(
       // This handles the case where paragraph pPr has an empty <a:defRPr/> that
       // overwrites the lstStyle's defRPr (which may carry solidFill color).
       if (runStyle.color === undefined && textBody.listStyle) {
-        const lstStyleLevel = findStyleAtLevel(textBody.listStyle, level);
+        const lstStyleLevel = findStyleAtLevel(textBody.listStyle, level, !ordinaryShapeText);
         if (lstStyleLevel.exists()) {
           const lstDefRPr = lstStyleLevel.child('defRPr');
           if (lstDefRPr.exists()) {
@@ -1797,6 +1974,11 @@ export function renderTextBody(
       if (hasExplicitRunItalic ? runStyle.italic : (options?.cellTextItalic ?? runStyle.italic)) {
         element.style.fontStyle = 'italic';
       }
+      keepRunFontStyle(
+        element,
+        hasExplicitRunBold ? runStyle.bold : (options?.cellTextBold ?? runStyle.bold),
+        hasExplicitRunItalic ? runStyle.italic : (options?.cellTextItalic ?? runStyle.italic),
+      );
 
       const decorations: string[] = [];
       if (runStyle.underline) decorations.push('underline');
@@ -1912,26 +2094,13 @@ export function renderTextBody(
       }
 
       // Font family: explicit run rPr > cellTextFontFamily (table style) > inherited > theme fallback
-      const hasExplicitRunFont =
-        run.properties?.child('latin').exists() ||
-        run.properties?.child('ea').exists() ||
-        run.properties?.child('cs').exists();
-      const effectiveFont = hasExplicitRunFont
-        ? (runStyle.fontFamilyStack ?? runStyle.fontFamily)
-        : (options?.cellTextFontFamily ?? runStyle.fontFamilyStack ?? runStyle.fontFamily);
-      if (effectiveFont) {
-        const resolvedFont = resolveThemeFontStack(
-          Array.isArray(effectiveFont) ? effectiveFont : [effectiveFont],
-          ctx,
-        );
-        element.style.fontFamily = cssFontFamilyStack(resolvedFont);
-      } else {
-        // Fallback to theme minor font
-        const fallback = ctx.theme.minorFont.latin || ctx.theme.minorFont.ea;
-        if (fallback) {
-          element.style.fontFamily = cssFontFamilyStack(fallback);
-        }
-      }
+      const runFonts = resolvedTextFontStack(
+        runStyle,
+        run.properties,
+        ctx,
+        options?.cellTextFontFamily,
+      );
+      if (runFonts) element.style.fontFamily = cssFontFamilyStack(runFonts);
 
       // Character spacing (a:spc) — compact/tracking in points
       const usesWordArtVerticalAdvance =
@@ -1946,10 +2115,12 @@ export function renderTextBody(
         // Chromium's upright glyph box supplies the remaining ~1.1em.
         element.style.letterSpacing = '0.2em';
       }
-      // Kerning (a:kern): val = min font size (pt) to kern; 0 = always kern
+      // Native PowerPoint treats zero as the kerning opt-out, rather than a
+      // threshold that every font size meets. Positive values remain thresholds.
       if (runStyle.kern !== undefined) {
         const effectivePt = (runStyle.fontSize || 12) * fontScale;
-        element.style.fontKerning = effectivePt >= runStyle.kern ? 'normal' : 'none';
+        element.style.fontKerning =
+          runStyle.kern > 0 && effectivePt >= runStyle.kern ? 'normal' : 'none';
       }
 
       // Text capitalization (a:rPr@cap)
@@ -1988,22 +2159,20 @@ export function renderTextBody(
       }
     }
 
-    // endParaRPr: when the paragraph ends with a line break (trailing \n),
-    // the end-of-paragraph mark (endParaRPr) defines the font size for the
-    // trailing blank line. Without this, bottom-anchored text boxes render
-    // content too low because the trailing space is too small.
-    if (paragraph.endParaRPr) {
-      const lastRun = paragraph.runs[paragraph.runs.length - 1];
-      if (lastRun?.text === '\n') {
-        const epSz = paragraph.endParaRPr.numAttr('sz');
-        if (epSz !== undefined) {
-          const spacer = document.createElement('span');
-          spacer.textContent = '\u200B'; // zero-width space to maintain line height
-          spacer.style.fontSize = `${(epSz / 100) * fontScale}pt`;
-          const target = currentLineDiv ?? paraDiv;
-          target.appendChild(spacer);
-        }
-      }
+    // HTML discards the empty line after a final <br>. DrawingML retains it,
+    // including when endParaRPr inherits its size instead of declaring @sz.
+    const lastRun = paragraph.runs[paragraph.runs.length - 1];
+    if (lastRun?.text === '\n') {
+      const endStyle = getParagraphDefaultRunStyle(merged, ctx);
+      if (paragraph.endParaRPr) mergeRunProps(endStyle, paragraph.endParaRPr, ctx);
+      const spacer = document.createElement('span');
+      spacer.textContent = '\u200B';
+      spacer.style.fontSize = `${(endStyle.fontSize ?? 12) * fontScale}pt`;
+      const endFont = endStyle.fontFamilyStack ?? endStyle.fontFamily;
+      if (endFont) spacer.style.fontFamily = cssFontFamilyStack(endFont);
+      keepRunFontStyle(spacer, endStyle.bold, endStyle.italic);
+      const target = currentLineDiv ?? paraDiv;
+      target.appendChild(spacer);
     }
 
     container.appendChild(paraDiv);

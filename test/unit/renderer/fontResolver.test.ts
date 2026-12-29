@@ -115,4 +115,23 @@ describe('fontResolver', () => {
     expect(cjkStack.indexOf('"AppleGothic"')).toBeLessThan(cjkStack.indexOf('"Arial Unicode MS"'));
     expect(cssFontFamilyStack('A "Quoted" \\ Font')).toBe('"A \\"Quoted\\" \\\\ Font"');
   });
+
+  it.each(['Futura LT Pro Book', 'Futura LT Pro Medium', 'Futura Std Book', 'Futura Std Medium'])(
+    'keeps %s first and uses the installed Futura family before a generic fallback',
+    (family) => {
+      expect(cssFontFamilyStack(family)).toBe(`"${family}", "Futura", sans-serif`);
+    },
+  );
+
+  it('preserves embedded Futura precedence and deduplicates the fallback family', () => {
+    const ctx = createMockRenderContext();
+    ctx.presentation.embeddedFontFamilies = new Map([
+      ['futura lt pro book', '__pptx_embedded_futura'],
+    ]);
+    expect(cssFontFamilyStack(resolveThemeFontStack(['Futura LT Pro Book', 'Futura'], ctx))).toBe(
+      '"__pptx_embedded_futura", "Futura LT Pro Book", "Futura", sans-serif',
+    );
+    expect(cssFontFamilyStack('Times New Roman')).toBe('"Times New Roman"');
+    expect(cssFontFamilyStack('Unlisted Brand Face')).toBe('"Unlisted Brand Face"');
+  });
 });

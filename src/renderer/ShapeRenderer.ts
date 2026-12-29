@@ -3229,7 +3229,10 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
 
       const paragraphCount = visibleParagraphCount(textBody);
       const textOptions = {
-        trimOuterParagraphSpacing: true,
+        isShapeText: true,
+        trimOuterParagraphSpacing: !parseOoxmlBool(
+          bodyPr?.attr('spcFirstLastPara') ?? fallbackBp?.attr('spcFirstLastPara'),
+        ),
         defaultLineHeight:
           paragraphCount > 1
             ? OFFICE_MULTI_PARAGRAPH_LINE_HEIGHT

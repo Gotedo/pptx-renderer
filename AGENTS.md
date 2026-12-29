@@ -260,7 +260,7 @@ Oracle case naming:
 
 Case JSON (VBA pipeline): `test/e2e/oracle/cases-full/*.json`. Each declares `kind: “shape”` or `kind: “smartart”` with layout/dimensions.
 
-Python-pptx pipeline cases: `test/e2e/oracle/cases-pypptx/*.json` (207 cases: 64 text,
+Python-pptx pipeline cases: `test/e2e/oracle/cases-pypptx/*.json` (210 cases: 67 text,
 31 shape-adjustment, 28 zero-adjustment flowchart, 2 shape-effect, 1 text-effect, 20 static 3D,
 8 table, 8 formula, 21 composite, and 24 chart).
 Prefix `oracle-pypptx-{category}-{NNNN}-{slug}` where category is `text`, `shape-adj`,
@@ -271,7 +271,11 @@ IDs 0040-0055 are the CJK wrap/autofit/spacing interaction matrix; IDs 0056-0059
 native tab-stop matrix; ID 0062 covers every non-horizontal DrawingML vertical mode, anchors,
 stacked-character advance, and mixed CJK/Hangul fallback; ID 0063 covers duplicate unlinked
 placeholder indices and type-based layout inheritance. ID 0064 covers preset text rectangles,
-anchors and grouped text; composite ID 0021 covers hidden slide/layout/master shapes and groups.
+anchors and grouped text; ID 0065 covers zero kerning opt-outs, positive thresholds, inherited
+overrides, wrapping, groups and autofit; ID 0066 covers bullet font/size line metrics,
+center/right hanging gutters and grouped wrapping/autofit; ID 0067 isolates glyph advances,
+integer/fractional font sizes, tracking and red/black antialiasing across two fonts;
+composite ID 0021 covers hidden slide/layout/master shapes and groups.
 
 ### Step 2: Identify the Shape
 
@@ -654,6 +658,19 @@ Qualify VBA procedures as `<macro-host-filename>!<macro-name>`; an unqualified n
 PowerPoint error `-18` when another user presentation is open. Export and macro timeouts should
 stop immediately and prompt inspection for an unlock state, **Grant File Access**, or macro-security
 dialog.
+PowerPoint's **Open new and recent files** startup chooser can also block document AppleEvents
+while version queries still succeed. It is a modal window, not necessarily an AX sheet. Dismiss
+that exact chooser with **Cancel** before retrying; do not close another presentation.
+Avoid PowerPoint dictionary terms such as `rows` for AppleScript result variables; a unique
+name such as `probeRecords` prevents a silent collision. Query text paragraphs by count/index:
+`every paragraph` can return an empty collection even when indexed paragraphs are available.
+
+For native picture-sampling investigations, compare an isolated bitmap with the same bitmap
+also used at half its original dimensions. PowerPoint PNG sampling of an unchanged picture
+can depend on another use of that asset at a different size. Preserve the complete scene and
+repeat the native export before deriving a filter from one picture. Keep a hashed input snapshot
+before reusing a staging filename; export provenance must identify the bytes actually opened.
+Do not apply a global interpolation change from a single photograph's SSIM improvement.
 
 ### One-Shot Large Baseline Generation
 
