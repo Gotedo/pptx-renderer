@@ -1515,14 +1515,20 @@ faces. It preserves primary-covered glyphs, author text, hyperlinks, and the
 primary line strut. Combining/variation sequences and unverified vertical, RTL,
 and symbol-font paths retain their existing behavior.
 
-The native matrix confirms the primary-versus-Cambria Math substitution choice
-for 160 fraction glyphs. This does not establish native paint parity: whole-crop
-SSIM has 7 gains, 31 declines, and 66 unchanged cases. Keep those declines visible.
-The controls expose an existing first-paragraph baseline mismatch (about 12.5px
-in the first regular 24pt case), and fallback style/paint differences remain
-unresolved. Do not report the whole matrix as passing or alter its metrics to
-remove these residuals. On the representative Teach-Music deck, this correction
-improves slide 58 and leaves the other 58 raster captures unchanged.
+The valid native matrix confirms the primary-versus-Cambria Math substitution
+choice and has 38 whole-crop SSIM gains, zero declines, and 66 unchanged cases.
+Earlier controls put `lnSpc` after `spcBef`/`spcAft`, violating the DrawingML
+paragraph-property sequence. PowerPoint ignored their requested 150% spacing;
+the reported 12.5px baseline mismatch and 31 score declines were invalid evidence.
+Retain those old artifacts for audit, but use fresh native exports from the
+corrected generator. `test_fraction_font_controls.py` checks the schema order
+for every generated paragraph, with both values of `spcFirstLastPara`.
+
+Use the schema-aware `get_or_add_lnSpc()` helper rather than appending line spacing
+after margins. An XML parser finding a property does not prove that PowerPoint
+accepted it. Native controls remain bounded evidence rather than universal paint
+parity. On the representative Teach-Music deck, the fraction correction improves
+slide 58 and leaves the other 58 raster captures unchanged.
 
 Run `fontGlyphCoverage.test.ts`, `ConfiguredFontLoader.test.ts`,
 `FractionFontFallback.test.ts`, `TextRenderer.fractionFallback.test.ts`, and

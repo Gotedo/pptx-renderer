@@ -58,10 +58,10 @@ def generate(out, space_first_last_para=False):
         props = paragraph._p.get_or_add_pPr()
         props.set('algn', 'ctr')
         paragraph.space_before = paragraph.space_after = Pt(0)
-        line, percentage = OxmlElement('a:lnSpc'), OxmlElement('a:spcPct')
+        # Use the schema-aware insertion helper: lnSpc must precede spcBef/Aft.
+        line, percentage = props.get_or_add_lnSpc(), OxmlElement('a:spcPct')
         percentage.set('val', '150000')
         line.append(percentage)
-        props.append(line)
         props.append(OxmlElement('a:buNone'))
         default = OxmlElement('a:defRPr')
         default.set('sz', str(case['size'] * 100))
