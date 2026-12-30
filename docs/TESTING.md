@@ -1400,6 +1400,32 @@ picture sizes. Native foreground overlap improves or remains equal across these
 controls, but some ordinary rectangle edge-antialiasing SSIM differences remain;
 this does not establish universal native parity.
 
+### Native Mac EMF fractional text spacing
+
+`generate_emf_current_position_controls.py --shaping` creates 40 Latin kerning
+and ligature observations across five font families, two sizes, two weights, and
+explicit/natural advances. `--script-controls` creates 23 controls for combining
+marks, Hebrew/Arabic, RTL flags, center/right alignment, glyph indices, vertical
+advances, rotation, and clipping. Keep their native PNG/PDF exports ignored and
+observation-only. Compare the font actually selected by PowerPoint with the supplied
+font program before interpreting spacing differences; matching a family name alone
+does not establish matching font faces.
+
+In `powerpoint-mac` mode, eligible horizontal Unicode calls use one SVG origin so
+the supplied font can retain fractional advances, kerning, and default ligatures.
+Associate all visible Unicode calls with decoded SVG text in paint order before
+changing any node. Preserve calls with explicit advances remaining after native
+normalization, combining/control characters, glyph indices, RTL flags, rotation,
+variable y positions, font-width requests, missing/synthesized font faces, or
+unrecognized associations. Center/right calls use the authored reference and SVG
+anchor only in the verified identity mapping; mapped calls retain decoder output.
+Office and GDI modes retain their existing positioned text.
+
+Regression coverage includes structural opt-outs and source/built browser pixels
+through grouped, cropped, and lazy pictures. Native observations currently improve
+61 of 63 control crops without SSIM or foreground-overlap declines; this is bounded
+evidence, not a claim of universal EMF text parity.
+
 ### Prepared review comparisons
 
 The E2E API prepares representative presentation cases in the background while it

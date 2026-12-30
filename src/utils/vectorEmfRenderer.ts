@@ -3,6 +3,7 @@ import type { EmbeddedFontFaceData } from '../model/Presentation';
 import type { EmbeddedFontLimits } from '../renderer/EmbeddedFontLoader';
 import { loadMetafileFonts } from './metafileFonts';
 import { roundEmfRectangularClips, type EmfRasterSize } from './emfRectClips';
+import { normalizePowerPointMacSvgText } from './emfNaturalText';
 import {
   getEmfFrameViewBox,
   normalizeEmfTextPositions,
@@ -62,6 +63,7 @@ export async function renderVectorEmfSvg(
   });
   if (!tree || options.signal?.aborted) return null;
   normalizeSvgTextCoordinates(tree);
+  if (options.textMetrics === 'powerpoint-mac') normalizePowerPointMacSvgText(tree, input, metrics);
   const frame = getEmfFrameViewBox(data);
   if (frame) {
     const viewport = String(tree.attrs.viewBox ?? '')

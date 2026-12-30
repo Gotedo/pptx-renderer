@@ -12,9 +12,12 @@ interface EmfRecord {
 interface LogicalFont {
   family: string;
   height: number;
+  width: number;
   weight: number;
   italic: boolean;
   escapement: number;
+  orientation: number;
+  charset: number;
 }
 interface State {
   font?: LogicalFont;
@@ -50,10 +53,97 @@ function logicalFont(v: DataView, record: EmfRecord): LogicalFont | undefined {
   return {
     family,
     height: v.getInt32(at + 12, true),
+    width: v.getInt32(at + 16, true),
     weight: v.getInt32(at + 28, true),
     italic: v.getUint8(at + 32) !== 0,
     escapement: v.getInt32(at + 20, true),
+    orientation: v.getInt32(at + 24, true),
+    charset: v.getUint8(at + 35),
   };
+}
+
+/** Unicode calls in paint order, after CP and baseline normalization. */
+export function readEmfNaturalText(data: Uint8Array):
+  | {
+      text: string;
+      font?: LogicalFont;
+      align: number;
+      referenceX: number;
+      identityMap: boolean;
+      eligible: boolean;
+    }[]
+  | undefined {
+  const list = records(data);
+  if (!list) return;
+  const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const fonts = new Map<number, LogicalFont>();
+  let state: { font?: LogicalFont; align: number; identityMap: boolean } = {
+    align: 0,
+    identityMap: true,
+  };
+  const stack: (typeof state)[] = [],
+    result: NonNullable<ReturnType<typeof readEmfNaturalText>> = [];
+  for (const record of list) {
+    const { type, offset: at, size } = record;
+    if (type === 82) {
+      const font = logicalFont(v, record);
+      if (font) fonts.set(v.getUint32(at + 8, true), font);
+    } else if (type === 37 && size >= 12) {
+      const handle = v.getUint32(at + 8, true);
+      if (fonts.has(handle)) state.font = fonts.get(handle);
+      else if (handle >= 0x80000000 && [10, 11, 12, 13, 14, 16, 17].includes(handle - 0x80000000))
+        state.font = undefined;
+    } else if ([38, 39, 40, 49, 93, 94, 95].includes(type) && size >= 12)
+      fonts.delete(v.getUint32(at + 8, true));
+    else if (type === 22 && size >= 12) state.align = v.getUint32(at + 8, true);
+    else if ([9, 10, 11, 12, 17, 31, 32, 35, 36].includes(type)) {
+      // Left-aligned nodes retain their decoded origin. A center/right reference
+      // can only be projected directly while logical and device units coincide.
+      state.identityMap = false;
+    } else if (type === 33) stack.push({ ...state });
+    else if (type === 34 && size >= 12) {
+      const level = v.getInt32(at + 8, true),
+        index = level < 0 ? stack.length + level : level - 1;
+      if (index < 0 || index >= stack.length) return;
+      state = stack[index];
+      stack.length = index;
+    } else if ([83, 96, 97, 108].includes(type)) return;
+    if (type !== 84) continue;
+    if (size < 76) return;
+    const count = v.getUint32(at + 44, true),
+      start = v.getUint32(at + 48, true);
+    if (!count) continue;
+    if (start < 76 || start > size || count > Math.floor((size - start) / 2)) return;
+    const options = v.getUint32(at + 52, true);
+    // Glyph-index calls have no Unicode association with their decoded SVG.
+    if (options & 16) return;
+    const text = new TextDecoder('utf-16le').decode(
+      data.subarray(at + start, at + start + count * 2),
+    );
+    if (!text.trim()) continue;
+    const font = state.font;
+    result.push({
+      text,
+      font,
+      align: state.align,
+      referenceX: v.getInt32(at + 36, true),
+      identityMap: state.identityMap,
+      eligible:
+        !!font &&
+        font.height < 0 &&
+        font.width === 0 &&
+        font.escapement === 0 &&
+        font.orientation === 0 &&
+        [0, 1].includes(font.charset) &&
+        !(options & ~6) &&
+        !(state.align & ~30) &&
+        (state.align & 6) !== 4 &&
+        (state.align & 24) !== 16 &&
+        v.getUint32(at + 72, true) === 0 &&
+        !/[\p{M}\p{Cc}\p{Cf}]/u.test(text),
+    });
+  }
+  return result;
 }
 
 export function readEmfFontRequests(data: Uint8Array): string[] {
