@@ -2496,7 +2496,8 @@ export function renderTextBody(
       if (!ctx.asyncTasks) void task.catch(() => undefined);
     }
 
-    // Native controls use a 1.2em line cell for direct percentage spacing.
+    // Native controls use a 1.2em line cell for resolved percentage spacing,
+    // including inherited list/presentation/master values.
     // Unscaled fitting modes share this cell; highlighted autofit text keeps its
     // existing paint geometry pending native highlight coverage. Mixed weight and
     // italic runs can share the cell only when every used variant has identical
@@ -2519,7 +2520,6 @@ export function renderTextBody(
       !options?.isTableText &&
       !hasExplicitMetricUnit &&
       !merged.rtl &&
-      paragraph.properties?.child('lnSpc').child('spcPct').exists() &&
       merged.lineHeightPercent !== undefined &&
       nativeLineRatio! > 1 &&
       nativeLineRatio! <= 1.5 &&

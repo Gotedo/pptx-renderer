@@ -1322,6 +1322,30 @@ centered circle markers with a different font and size. Keep first-frame
 measurements after scheduled autofit has settled. The 48 native controls prove
 improvements or preservation; some still remain below 0.99 SSIM.
 
+### Inherited percentage line cells
+
+`test/e2e/scripts/generate_inherited_line_controls.py output-directory` creates
+32 observation-only controls across Arial/Avenir Light, 20/28pt text, direct and
+list-style 119% spacing, a bold prefix, styled soft breaks, and empty/tab-only
+paragraphs. Export native PNGs and diagnostic PDFs. Keep `solidFill` before font
+children in `rPr`/`defRPr`; PowerPoint can ignore an out-of-order fill while the
+browser still reads it, invalidating color-based glyph-overlap comparisons.
+
+Equivalent direct and inherited spacing has identical native line origins in
+these controls. The eligible uniform Latin percentage-cell lane therefore uses
+the resolved spacing regardless of whether it comes from the paragraph or its
+presentation/master/list style. Existing font, fit, container, mixed-content and
+terminal-style guards still apply; paragraph-level spacing overrides retain
+their precedence. Tab-only blank paragraphs retain their separate behavior.
+
+Run `TextRenderer.explicitLineCell.test.ts` and `inherited-line-cell.spec.ts` along
+with the existing explicit-cell, empty-cell and paragraph-edge checks. The browser
+matrix compares direct, list-style and presentation-level inheritance through
+source/built output, groups, wrapping, clipping, fitting modes, late host-font
+changes, and point/100% overrides. Native comparisons currently improve all 16
+inherited cases without SSIM or foreground-overlap declines; the 16 direct cases
+remain unchanged. This does not establish universal text parity.
+
 ### Authored underline paint
 
 Horizontal authored underlines use continuous paint and the font's underline

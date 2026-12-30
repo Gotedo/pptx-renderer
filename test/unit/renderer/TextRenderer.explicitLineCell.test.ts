@@ -40,6 +40,7 @@ function render(
     canvas = true,
     embedded = false,
     override = false,
+    masterInheritance = false,
   } = {},
 ) {
   const metrics = {
@@ -55,6 +56,10 @@ function render(
     canvas ? (metrics as unknown as CanvasRenderingContext2D) : null,
   );
   const ctx = createMockRenderContext();
+  if (masterInheritance) {
+    ctx.master.textStyles.otherStyle = body.listStyle;
+    body = { ...body, listStyle: undefined };
+  }
   ctx.asyncTasks = [];
   ctx.configuredFontsReady = Promise.resolve();
   if (embedded) ctx.usedEmbeddedFontFamilies = new Set(['Arial']);
@@ -101,7 +106,6 @@ describe('native explicit percentage line cell', () => {
 
   it.each([
     { fit: 'normAutofit fontScale="150000"' },
-    { inherited: true },
     { spacing: '<spcPct val="100000"/>' },
     { spacing: '<spcPct val="200000"/>' },
     { spacing: '<spcPct val="0"/>' },
@@ -113,6 +117,46 @@ describe('native explicit percentage line cell', () => {
     await ready;
     expect((paragraph.firstElementChild as HTMLElement).style.top).toBe('');
   });
+
+  it.each([
+    ['noAutofit', false],
+    ['spAutoFit', false],
+    ['normAutofit', false],
+    ['noAutofit', true],
+    ['spAutoFit', true],
+    ['normAutofit', true],
+  ] as const)(
+    'uses the same native cell for inherited spacing in %s, master=%s',
+    async (fit, masterInheritance) => {
+      const direct = render(fixture({ fit, spacing: '<spcPct val="119000"/>' }));
+      await direct.ready;
+      const inherited = render(
+        fixture({ fit, inherited: true, spacing: '<spcPct val="119000"/>' }),
+        {},
+        { masterInheritance },
+      );
+      await inherited.ready;
+      expect(inherited.paragraph.style.cssText).toBe(direct.paragraph.style.cssText);
+      expect(
+        [...inherited.paragraph.children].map((e) => (e as HTMLElement).style.cssText),
+      ).toEqual([...direct.paragraph.children].map((e) => (e as HTMLElement).style.cssText));
+      expect(inherited.paragraph.style.fontFamily).toContain('Arial');
+      expect(parseFloat(inherited.paragraph.style.lineHeight)).toBeCloseTo(1.428);
+    },
+  );
+
+  it.each(['<spcPct val="100000"/>', '<spcPts val="3000"/>', '<spcPct val="0"/>'])(
+    'preserves a direct override of inherited percentage spacing: %s',
+    async (spacing) => {
+      const body = fixture({ inherited: true });
+      body.paragraphs[0].properties = xmlNode(
+        `<pPr><lnSpc>${spacing}</lnSpc><buNone/><defRPr sz="2000"><latin typeface="Arial"/></defRPr></pPr>`,
+      );
+      const { paragraph, ready } = render(body);
+      await ready;
+      expect((paragraph.firstElementChild as HTMLElement).style.top).toBe('');
+    },
+  );
 
   it.each(['spAutoFit', 'normAutofit'])(
     'keeps highlighted text in its current %s lane',
