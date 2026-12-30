@@ -2,6 +2,7 @@ import { prepareLegacyKerning } from '../utils/legacyKerning';
 import { readTrueTypeMetadata } from '../utils/trueTypeMetadata';
 import { readFontUnderlineMetrics, type FontUnderlineMetrics } from '../utils/fontUnderlineMetrics';
 import { roundFontAdvances } from '../utils/fontAdvances';
+import { readFontGlyphCoverage, type FontGlyphCoverage } from '../utils/fontGlyphCoverage';
 
 /** Host-provided font faces used to reproduce fonts that are not embedded in a PPTX. */
 
@@ -25,6 +26,8 @@ export interface FontFaceMetrics {
   /** Unknown when the original font's physical weight cannot be inspected. */
   syntheticBold?: boolean;
   underline?: FontUnderlineMetrics;
+  /** Undefined lookup means coverage cannot be proved from this configured face. */
+  hasGlyph?: FontGlyphCoverage;
 }
 
 export type FontFaceMetricsResolver = (
@@ -55,6 +58,7 @@ interface LoadedFace {
   lineHeightUnit: number | undefined;
   physicalWeight?: number;
   underline?: FontUnderlineMetrics;
+  hasGlyph?: FontGlyphCoverage;
   descriptors?: FontFaceDescriptors;
   advanceBytes?: Uint8Array;
   advanceVariants?: Map<number, { face: LoadedFace; use: FontAdvanceFace } | null>;
@@ -130,7 +134,11 @@ function faceMetrics(face: LoadedFace | undefined, bold: boolean): FontFaceMetri
       : face.physicalWeight === undefined
         ? undefined
         : face.physicalWeight < 600;
-  return { syntheticBold, underline: face.underline && { ...face.underline } };
+  return {
+    syntheticBold,
+    underline: face.underline && { ...face.underline },
+    hasGlyph: face.hasGlyph,
+  };
 }
 
 function normalizeSource(source: FontFaceConfig['source']): string | BufferSource {
@@ -177,6 +185,7 @@ function createLoadedFace(config: FontFaceConfig, nativeAdvances = true): Loaded
     lineHeightUnit: explicitLineHeightUnit(fontFace),
     physicalWeight: bytes && readTrueTypeMetadata(bytes)?.weight,
     underline: bytes && readFontUnderlineMetrics(bytes),
+    hasGlyph: nativeAdvances && bytes ? readFontGlyphCoverage(bytes) : undefined,
     descriptors: config.descriptors && { ...config.descriptors },
   };
   if (nativeAdvances && typeof source !== 'string' && source.byteLength <= 16 * 1024 * 1024) {

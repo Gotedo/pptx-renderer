@@ -28,6 +28,7 @@ import { getEffectiveBodyPrChild, parseTextPercentage } from './TextBodyProperti
 import { cssFontFamilyStack, resolveThemeFontStack } from './fontResolver';
 import { resolveSlideNavigationIndex, slideJumpTitle } from './navigation';
 import { renderMathFormula } from './MathRenderer';
+import { applyFractionFontFallback } from './FractionFontFallback';
 
 // ---------------------------------------------------------------------------
 // Style Inheritance Helpers
@@ -2345,6 +2346,27 @@ export function renderTextBody(
           ctx.asyncTasks?.push(font.ready);
           if (!ctx.asyncTasks) void font.ready.catch(() => undefined);
         }
+      }
+
+      if (
+        !options?.isVerticalText &&
+        !merged.rtl &&
+        !run.math &&
+        !runStyle.symbolFontFamilyStack &&
+        runFonts?.length &&
+        /[\u00bc-\u00be\u2150-\u215f\u2189]/u.test(run.text ?? '')
+      ) {
+        const paint = nativePaintRuns[nativePaintRuns.length - 1];
+        const applyFallback = () => {
+          if (!ctx.signal?.aborted)
+            applyFractionFontFallback(element, runFonts[0], ctx, paint.bold, paint.italic);
+        };
+        if (ctx.configuredFontsReady) {
+          // Failed/disposed registrations must not select a face that never loaded.
+          const ready = ctx.configuredFontsReady.then(applyFallback);
+          nativeAdvanceTasks.push(ready);
+          ctx.asyncTasks?.push(ready);
+        } else applyFallback();
       }
 
       // Office stores legacy symbol-font characters in U+F000..U+F0FF.

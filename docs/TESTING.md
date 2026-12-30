@@ -1497,6 +1497,44 @@ group parents, alignment, wrap opt-outs, and all three autofit modes. The native
 matrix shows 19 SSIM gains and 29 unchanged cases for this correction; it does not
 establish complete native text parity.
 
+### Supplied-font coverage and fraction fallback
+
+`generate_fraction_font_controls.py output-directory` creates 104 observation-only
+controls across four fonts, two sizes, regular/bold/italic styles, missing and
+primary-covered fractions, wrapping, shrinking, groups, soft breaks, adjacent
+runs, mixed sizes, and baseline shifts. `--space-first-last-para` produces a
+separate version with that body property explicitly enabled. Retain native PNGs
+and PDF font/origin diagnostics for each version.
+
+Configured byte fonts expose bounded Unicode coverage from one OpenType
+[`cmap` format 4 or 12](https://learn.microsoft.com/en-us/typography/opentype/spec/cmap).
+Unknown, malformed, legacy-symbol, and unsupported font inputs do not prove a
+glyph missing. Coverage belongs to the live configured face, selected by weight
+and style. Fraction fallback waits for font settlement and skips failed/disposed
+faces. It preserves primary-covered glyphs, author text, hyperlinks, and the
+primary line strut. Combining/variation sequences and unverified vertical, RTL,
+and symbol-font paths retain their existing behavior.
+
+The native matrix confirms the primary-versus-Cambria Math substitution choice
+for 160 fraction glyphs. This does not establish native paint parity: whole-crop
+SSIM has 7 gains, 31 declines, and 66 unchanged cases. Keep those declines visible.
+The controls expose an existing first-paragraph baseline mismatch (about 12.5px
+in the first regular 24pt case), and fallback style/paint differences remain
+unresolved. Do not report the whole matrix as passing or alter its metrics to
+remove these residuals. On the representative Teach-Music deck, this correction
+improves slide 58 and leaves the other 58 raster captures unchanged.
+
+Run `fontGlyphCoverage.test.ts`, `ConfiguredFontLoader.test.ts`,
+`FractionFontFallback.test.ts`, `TextRenderer.fractionFallback.test.ts`, and
+`fraction-font-fallback.spec.ts`. The browser matrix uses owned synthetic fonts
+and checks source/built rendering, primary coverage, absent fallback resources,
+wrap opt-outs, groups, all autofit modes, glyph advances, and line-box stability.
+Keep configured-font metric checks in the diagnostic set: three assertions in
+`configured-font-metrics.spec.ts` currently fail identically before and after this
+correction (reduced-line box height, the old 1.547 spacing expectation, and an
+empty table paragraph-font expectation). These are open follow-up checks rather
+than new fallback regressions.
+
 ### Prepared review comparisons
 
 The E2E API prepares representative presentation cases in the background while it

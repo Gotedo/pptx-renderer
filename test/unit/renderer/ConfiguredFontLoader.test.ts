@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { legacyKerningFont, sfntTables } from '../../fixtures/legacyKerningFont';
 import { metricFont } from '../helpers/metricFont';
+import { coverageFont } from '../../fixtures/fontCoverageFont';
 import {
   type FontFaceConfig,
   useConfiguredFonts,
@@ -41,6 +42,26 @@ beforeEach(() => {
 });
 
 describe('ConfiguredFontLoader', () => {
+  it('exposes glyph coverage only for live inspected byte faces and selected styles', async () => {
+    installFontMocks();
+    const config = [
+      { family: 'Coverage', source: coverageFont(), descriptors: { weight: '400' } },
+      { family: 'Coverage', source: coverageFont(undefined, true), descriptors: { weight: '700' } },
+      { family: 'Unknown', source: 'local(Arial)' },
+    ];
+    const use = useConfiguredFonts(config),
+      shared = useConfiguredFonts(config);
+    await use.ready;
+    expect(use.faceMetrics('Coverage', false, false)?.hasGlyph?.(65)).toBe(true);
+    expect(use.faceMetrics('Coverage', false, false)?.hasGlyph?.(0x215b)).toBe(false);
+    expect(use.faceMetrics('Coverage', true, false)?.hasGlyph?.(0x215b)).toBe(true);
+    expect(use.faceMetrics('Unknown', false, false)?.hasGlyph).toBeUndefined();
+    use.dispose();
+    expect(use.faceMetrics('Coverage', false, false)).toBeUndefined();
+    expect(shared.faceMetrics('Coverage', false, false)?.hasGlyph?.(65)).toBe(true);
+    shared.dispose();
+    expect(shared.faceMetrics('Coverage', false, false)).toBeUndefined();
+  });
   it('reports synthesized bold only when the selected configured face lacks a bold weight', async () => {
     installFontMocks();
     const use = useConfiguredFonts([
