@@ -904,6 +904,63 @@ describe('TextRenderer — renderTextBody', () => {
   });
 
   describe('hyperlinks', () => {
+    it.each([undefined, () => {}])(
+      'preserves internal hyperlink appearance with or without a navigation callback: %s',
+      (onNavigate) => {
+        const body = makeTextBody({
+          paragraphs: [
+            {
+              level: 0,
+              runs: [
+                {
+                  text: 'Types of Voices',
+                  properties: xmlNode(
+                    '<rPr xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><hlinkClick r:id="jump" action="ppaction://hlinksldjump"/></rPr>',
+                  ),
+                },
+              ],
+            },
+          ],
+        });
+        const ctx = createMockRenderContext();
+        ctx.slide.slidePath = 'ppt/slides/slide1.xml';
+        ctx.slide.rels.set('jump', { type: 'slide', target: 'slide2.xml' });
+        ctx.presentation.slides = [
+          ctx.slide,
+          { ...ctx.slide, index: 1, slidePath: 'ppt/slides/slide2.xml' },
+        ];
+        ctx.onNavigate = onNavigate;
+        const container = document.createElement('div');
+        renderTextBody(body, undefined, ctx, container);
+        const text = container.querySelector<HTMLElement>('span')!;
+        expect(text.style.color).toBe('rgb(5, 99, 193)');
+        expect(text.style.textDecoration).toBe('underline');
+        expect(() => text.click()).not.toThrow();
+      },
+    );
+
+    it('keeps an unresolved slide jump as ordinary text', () => {
+      const body = makeTextBody({
+        paragraphs: [
+          {
+            level: 0,
+            runs: [
+              {
+                text: 'Missing slide',
+                properties: xmlNode(
+                  '<rPr xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><hlinkClick r:id="missing" action="ppaction://hlinksldjump"/></rPr>',
+                ),
+              },
+            ],
+          },
+        ],
+      });
+      const container = renderToContainer(body);
+      const text = container.querySelector<HTMLElement>('span')!;
+      expect(text.style.textDecoration).toBe('');
+      expect(text.getAttribute('role')).toBeNull();
+    });
+
     it('renders hlinkClick as anchor tag via rels', () => {
       const body = makeTextBody({
         paragraphs: [
@@ -2481,7 +2538,7 @@ describe('TextRenderer — renderTextBody', () => {
   });
 
   describe('tab character rendering', () => {
-    it('preserves tab characters with white-space: pre so browser renders them', () => {
+    it('marks every default tab for native grid placement', () => {
       const body = makeTextBody({
         paragraphs: [
           {
@@ -2491,17 +2548,8 @@ describe('TextRenderer — renderTextBody', () => {
         ],
       });
       const container = renderToContainer(body);
-      // Find the span containing tab characters
-      const spans = container.querySelectorAll('span');
-      let tabSpan: HTMLElement | null = null;
-      spans.forEach((s) => {
-        if (s.textContent?.includes('\t')) {
-          tabSpan = s;
-        }
-      });
-      expect(tabSpan, 'should have a span with tab characters').not.toBeNull();
-      // Tab characters must be preserved (white-space: pre or pre-wrap)
-      expect(tabSpan!.style.whiteSpace).toMatch(/pre/);
+      expect(container.querySelectorAll('[data-pptx-tab-stop]')).toHaveLength(3);
+      expect(container.textContent).toBe('示例服务-- AIDC aaS');
     });
 
     it('sets tab-size on paragraph div based on default tab size (914400 EMU = 96px)', () => {
@@ -2655,7 +2703,7 @@ describe('TextRenderer — renderTextBody', () => {
       expect(container.textContent).toContain('\t');
     });
 
-    it('renders tab characters between text with preserved whitespace', () => {
+    it('renders default tabs between adjacent text runs with measured spacers', () => {
       const body = makeTextBody({
         paragraphs: [
           {
@@ -2666,8 +2714,49 @@ describe('TextRenderer — renderTextBody', () => {
       });
       const container = renderToContainer(body);
       const allText = container.textContent || '';
-      // Tab character must be present in the output
-      expect(allText).toContain('\t');
+      expect(allText).toBe('AB');
+      expect(container.querySelectorAll('[data-pptx-tab-stop]')).toHaveLength(1);
+    });
+
+    it.each(['ctr', 'r'])(
+      'keeps default tabs in %s aligned paragraphs on the browser path',
+      (align) => {
+        const container = renderToContainer(
+          makeTextBody({
+            paragraphs: [
+              { runs: [{ text: 'A\tB' }], properties: xmlNode(`<pPr algn="${align}"/>`), level: 0 },
+            ],
+          }),
+        );
+        expect(container.textContent).toContain('\t');
+        expect(container.querySelector('[data-pptx-tab-stop]')).toBeNull();
+      },
+    );
+
+    it('keeps default vertical tabs on the browser path', () => {
+      const container = document.createElement('div');
+      renderTextBody(
+        makeTextBody({ paragraphs: [{ runs: [{ text: 'A\tB' }], level: 0 }] }),
+        undefined,
+        createMockRenderContext(),
+        container,
+        { isVerticalText: true },
+      );
+      expect(container.textContent).toContain('\t');
+      expect(container.querySelector('[data-pptx-tab-stop]')).toBeNull();
+    });
+
+    it('preserves an explicit zero default tab interval', () => {
+      const container = renderToContainer(
+        makeTextBody({
+          paragraphs: [
+            { runs: [{ text: 'A\tB' }], properties: xmlNode('<pPr defTabSz="0"/>'), level: 0 },
+          ],
+        }),
+      );
+      expect((container.firstElementChild as HTMLElement).style.tabSize).toBe('0px');
+      expect(container.textContent).toContain('\t');
+      expect(container.querySelector('[data-pptx-tab-stop]')).toBeNull();
     });
   });
 
@@ -2770,20 +2859,29 @@ describe('TextRenderer — renderTextBody', () => {
         type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
         target: '../media/lazy.jpeg',
       });
+      let finishMedia: (() => void) | undefined;
       ctx.presentation.mediaResolver = {
-        resolve: async () => ({
-          mediaPath: 'ppt/media/lazy.jpeg',
-          data: new Uint8Array([0xff, 0xd8, 0xff]),
-        }),
+        resolve: async () => {
+          await new Promise<void>((resolve) => {
+            finishMedia = resolve;
+          });
+          return {
+            mediaPath: 'ppt/media/lazy.jpeg',
+            data: new Uint8Array([0xff, 0xd8, 0xff]),
+          };
+        },
       };
       ctx.asyncTasks = [];
       const container = document.createElement('div');
 
       renderTextBody(body, undefined, ctx, container);
-      expect(ctx.asyncTasks).toHaveLength(1);
-      await Promise.all(ctx.asyncTasks);
-
       const span = container.querySelector('span') as HTMLElement;
+      expect(ctx.asyncTasks.length).toBeGreaterThan(0);
+      expect(span.style.backgroundImage).toBe('');
+      const ready = Promise.all(ctx.asyncTasks);
+      expect(finishMedia).toBeTypeOf('function');
+      finishMedia!();
+      await ready;
       expect(span.style.backgroundImage).toContain('blob:');
       expect(span.style.color).toBe('transparent');
     });

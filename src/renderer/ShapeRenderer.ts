@@ -7,6 +7,7 @@ import { RenderContext } from './RenderContext';
 import { parseOoxmlBool } from '../parser/booleans';
 import { isExternalTargetMode } from '../parser/RelParser';
 import { applyReflectionEffect } from './ReflectionRenderer';
+import { resolveBlipOpacity } from '../utils/blipOpacity';
 
 /** True if the text body has at least one non-empty run (avoids covering shapes with empty placeholder text). */
 function hasVisibleText(textBody: TextBody): boolean {
@@ -126,7 +127,7 @@ import {
 } from './StyleResolver';
 import { applyShapeBackgroundFill } from './ShapeBackgroundFill';
 import { renderTextBody, resolveTextFields, type DrawingMLVerticalTextMode } from './TextRenderer';
-import { renderCustomGeometry } from '../shapes/customGeometry';
+import { renderCustomGeometryPaths } from '../shapes/customGeometry';
 import {
   getPresetShapePath,
   getActionButtonIconPath,
@@ -515,6 +516,8 @@ function appendShapeBlipImage(
   image.setAttribute('height', String(placement.h));
   image.setAttribute('clip-path', `url(#${clipId})`);
   image.setAttribute('preserveAspectRatio', placement.preserveAspectRatio);
+  const opacity = resolveBlipOpacity(blipFill.child('blip'));
+  if (opacity < 1) image.setAttribute('opacity', String(opacity));
 
   if (!defs.parentNode) {
     svg.appendChild(defs);
@@ -1145,6 +1148,13 @@ function getMarkerDimensions(
   info: LineEndInfo,
   strokeWidth: number,
 ): { markerW: number; markerH: number } {
+  if (info.type === 'oval') {
+    // PowerPoint's filled oval spans 2/3/5 line widths independently along
+    // each axis, with a 2pt floor. Native vector controls cover all nine pairs.
+    const factor = (size: string | undefined) => (size === 'sm' ? 2 : size === 'lg' ? 5 : 3);
+    const unit = Math.max(strokeWidth, 8 / 3);
+    return { markerW: unit * factor(info.len), markerH: unit * factor(info.w) };
+  }
   const wMul = getMarkerSize(info.w);
   const lenMul = getMarkerSize(info.len);
   // Arrow size proportional to stroke width with an Office-like floor for
@@ -1689,6 +1699,7 @@ function createArrowMarker(
     }
     case 'oval': {
       marker.setAttribute('viewBox', '0 0 10 10');
+      marker.setAttribute('preserveAspectRatio', 'none');
       marker.setAttribute('refX', '5');
       marker.setAttribute('refY', '5');
       marker.setAttribute('markerWidth', String(markerW));
@@ -1697,7 +1708,7 @@ function createArrowMarker(
       const circle = document.createElementNS(svgNs, 'circle');
       circle.setAttribute('cx', '5');
       circle.setAttribute('cy', '5');
-      circle.setAttribute('r', '4');
+      circle.setAttribute('r', '5');
       circle.setAttribute('fill', strokeColor);
       marker.appendChild(circle);
       break;
@@ -1863,7 +1874,22 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
       w: extNode.numAttr('cx') ?? 0,
       h: extNode.numAttr('cy') ?? 0,
     };
-    pathD = renderCustomGeometry(node.customGeometry, pathW, pathH, sourceExtentEmu);
+    const customPaths = renderCustomGeometryPaths(
+      node.customGeometry,
+      pathW,
+      pathH,
+      sourceExtentEmu,
+    );
+    const hasPathPaint = node.customGeometry
+      .child('pathLst')
+      .children('path')
+      .some((path) => path.attr('fill') !== undefined || path.attr('stroke') !== undefined);
+    if (hasPathPaint) {
+      multiPaths = customPaths;
+      pathD = customPaths[0]?.d ?? '';
+    } else {
+      pathD = customPaths.map((path) => path.d).join(' ');
+    }
   }
   const usesOoxmlRuntimeMultiPath =
     !!multiPaths &&
@@ -2334,6 +2360,10 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
       } else {
         path.setAttribute('fill', 'none');
       }
+      const customBaseFill = node.customGeometry ? path.getAttribute('fill') : null;
+      if (node.customGeometry && multiPaths?.[0]?.fill === 'none') {
+        path.setAttribute('fill', 'none');
+      }
       // SmartArt circularArrow: force no stroke; fill already resolved via fillRef/solidFill above
       if (isCircularArrow) {
         // fillCss was already resolved (including fillRef fallback). Only override if still empty.
@@ -2536,7 +2566,7 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
       // For complex shapes (scrolls, etc.) that have multiple sub-paths with different
       // fill modifiers (darkenLess for shadow areas, none for stroke-only detail lines).
       if (multiPaths && multiPaths.length > 1) {
-        const mainPathFill = path.getAttribute('fill') ?? '';
+        const mainPathFill = customBaseFill ?? path.getAttribute('fill') ?? '';
         const presetLower = node.presetGeometry?.toLowerCase() ?? '';
         const shadingBaseFill =
           mainPathFill && !mainPathFill.startsWith('url(')

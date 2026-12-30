@@ -1,3 +1,8 @@
+import { prepareLegacyKerning } from '../utils/legacyKerning';
+import { readTrueTypeMetadata } from '../utils/trueTypeMetadata';
+import { readFontUnderlineMetrics, type FontUnderlineMetrics } from '../utils/fontUnderlineMetrics';
+import { roundFontAdvances } from '../utils/fontAdvances';
+
 /** Host-provided font faces used to reproduce fonts that are not embedded in a PPTX. */
 
 export interface FontFaceConfig {
@@ -16,6 +21,30 @@ export type FontLineHeightUnitResolver = (
   italic: boolean,
 ) => number | undefined;
 
+export interface FontFaceMetrics {
+  /** Unknown when the original font's physical weight cannot be inspected. */
+  syntheticBold?: boolean;
+  underline?: FontUnderlineMetrics;
+}
+
+export type FontFaceMetricsResolver = (
+  family: string,
+  bold: boolean,
+  italic: boolean,
+) => FontFaceMetrics | undefined;
+
+export interface FontAdvanceFace {
+  family: string;
+  ready: Promise<void>;
+}
+
+export type FontAdvanceResolver = (
+  family: string,
+  points: number,
+  bold: boolean,
+  italic: boolean,
+) => FontAdvanceFace | undefined;
+
 interface LoadedFace {
   fontFace: FontFace;
   ready: Promise<void>;
@@ -24,20 +53,30 @@ interface LoadedFace {
   weight: [number, number];
   italic: boolean;
   lineHeightUnit: number | undefined;
+  physicalWeight?: number;
+  underline?: FontUnderlineMetrics;
+  descriptors?: FontFaceDescriptors;
+  advanceBytes?: Uint8Array;
+  advanceVariants?: Map<number, { face: LoadedFace; use: FontAdvanceFace } | null>;
 }
 
 interface LoadedConfig {
   faces: LoadedFace[];
   references: number;
+  advanceCount: number;
+  advanceBytes: number;
 }
 
 interface ConfiguredFontUse {
   ready: Promise<void>;
   lineHeightUnit: FontLineHeightUnitResolver;
+  faceMetrics: FontFaceMetricsResolver;
+  advanceFont: FontAdvanceResolver;
   dispose(): void;
 }
 
 const loadedByConfig = new WeakMap<readonly FontFaceConfig[], LoadedConfig>();
+let advanceFamilyId = 0;
 
 function familyKey(family: string): string {
   return family
@@ -68,25 +107,39 @@ function weightRange(value = 'normal'): [number, number] {
   return [weights[0], weights[1] ?? weights[0]];
 }
 
-function findLineHeightUnit(
+function findFace(
   faces: LoadedFace[],
   family: string,
   bold: boolean,
   italic: boolean,
-): number | undefined {
+): LoadedFace | undefined {
   const matching = faces.filter((face) => face.registered && face.family === familyKey(family));
   if (!matching.length) return undefined;
   const target = bold ? 700 : 400;
   const distance = (face: LoadedFace): number =>
     (face.italic === italic ? 0 : 10000) +
     Math.max(face.weight[0] - target, target - face.weight[1], 0);
-  const selected = matching.reduce((best, face) => (distance(face) < distance(best) ? face : best));
-  return selected.lineHeightUnit;
+  return matching.reduce((best, face) => (distance(face) < distance(best) ? face : best));
+}
+
+function faceMetrics(face: LoadedFace | undefined, bold: boolean): FontFaceMetrics | undefined {
+  if (!face) return;
+  const syntheticBold =
+    !bold || face.weight[1] >= 600
+      ? false
+      : face.physicalWeight === undefined
+        ? undefined
+        : face.physicalWeight < 600;
+  return { syntheticBold, underline: face.underline && { ...face.underline } };
 }
 
 function normalizeSource(source: FontFaceConfig['source']): string | BufferSource {
-  if (!(source instanceof Uint8Array)) return source;
-  return source.buffer instanceof ArrayBuffer ? source : new Uint8Array(source);
+  if (typeof source === 'string') return source;
+  const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
+  const prepared = prepareLegacyKerning(bytes);
+  return prepared.buffer instanceof ArrayBuffer
+    ? (prepared as Uint8Array<ArrayBuffer>)
+    : new Uint8Array(prepared);
 }
 
 function removeFace(face: LoadedFace): void {
@@ -95,21 +148,25 @@ function removeFace(face: LoadedFace): void {
   face.registered = false;
 }
 
-function createLoadedFace(config: FontFaceConfig): LoadedFace | undefined {
+function createLoadedFace(config: FontFaceConfig, nativeAdvances = true): LoadedFace | undefined {
   if (!config.family.trim()) return undefined;
 
   let fontFace: FontFace;
+  let source: string | BufferSource;
   try {
-    fontFace = new FontFace(
-      config.family.trim(),
-      normalizeSource(config.source),
-      config.descriptors,
-    );
+    source = normalizeSource(config.source);
+    fontFace = new FontFace(config.family.trim(), source, config.descriptors);
     document.fonts.add(fontFace);
   } catch {
     return undefined;
   }
 
+  const bytes =
+    typeof config.source === 'string'
+      ? undefined
+      : config.source instanceof Uint8Array
+        ? config.source
+        : new Uint8Array(config.source);
   const loaded: LoadedFace = {
     fontFace,
     registered: true,
@@ -118,7 +175,17 @@ function createLoadedFace(config: FontFaceConfig): LoadedFace | undefined {
     weight: weightRange(config.descriptors?.weight),
     italic: /^(?:italic|oblique)/.test(config.descriptors?.style ?? ''),
     lineHeightUnit: explicitLineHeightUnit(fontFace),
+    physicalWeight: bytes && readTrueTypeMetadata(bytes)?.weight,
+    underline: bytes && readFontUnderlineMetrics(bytes),
+    descriptors: config.descriptors && { ...config.descriptors },
   };
+  if (nativeAdvances && typeof source !== 'string' && source.byteLength <= 16 * 1024 * 1024) {
+    loaded.advanceBytes =
+      source instanceof ArrayBuffer
+        ? new Uint8Array(source.slice(0))
+        : new Uint8Array(source.buffer, source.byteOffset, source.byteLength).slice();
+    loaded.advanceVariants = new Map();
+  }
   try {
     loaded.ready = fontFace.load().then(
       () => undefined,
@@ -143,7 +210,13 @@ export function useConfiguredFonts(
     typeof document === 'undefined' ||
     !document.fonts
   ) {
-    return { ready: Promise.resolve(), lineHeightUnit: () => undefined, dispose() {} };
+    return {
+      ready: Promise.resolve(),
+      lineHeightUnit: () => undefined,
+      faceMetrics: () => undefined,
+      advanceFont: () => undefined,
+      dispose() {},
+    };
   }
 
   let loaded = loadedByConfig.get(config);
@@ -154,6 +227,8 @@ export function useConfiguredFonts(
         return created ? [created] : [];
       }),
       references: 0,
+      advanceCount: 0,
+      advanceBytes: 0,
     };
     loadedByConfig.set(config, loaded);
   }
@@ -163,13 +238,59 @@ export function useConfiguredFonts(
   return {
     ready: Promise.allSettled(loaded.faces.map((face) => face.ready)).then(() => undefined),
     lineHeightUnit: (family, bold, italic) =>
-      disposed ? undefined : findLineHeightUnit(loaded.faces, family, bold, italic),
+      disposed ? undefined : findFace(loaded.faces, family, bold, italic)?.lineHeightUnit,
+    faceMetrics: (family, bold, italic) =>
+      disposed ? undefined : faceMetrics(findFace(loaded.faces, family, bold, italic), bold),
+    advanceFont: (family, points, bold, italic) => {
+      if (disposed || !Number.isFinite(points) || points < 1 || points > 512) return;
+      const face = findFace(loaded.faces, family, bold, italic);
+      if (!face?.advanceBytes || !face.advanceVariants) return;
+      const cached = face.advanceVariants.get(points);
+      if (cached !== undefined) return cached?.face.registered ? cached.use : undefined;
+      // Live handles retain their variants: do not evict faces still referenced by DOM.
+      if (
+        face.advanceVariants.size >= 128 ||
+        loaded.advanceCount >= 128 ||
+        loaded.advanceBytes + face.advanceBytes.length > 64 * 1024 * 1024
+      )
+        return;
+      const prepared = roundFontAdvances(face.advanceBytes, points);
+      if (prepared === face.advanceBytes) {
+        face.advanceVariants.set(points, null);
+        return;
+      }
+      const alias = `__pptxAdvance${++advanceFamilyId}`;
+      const variant = createLoadedFace(
+        {
+          family: alias,
+          source: new Uint8Array(prepared),
+          descriptors: face.descriptors,
+        },
+        false,
+      );
+      if (!variant) {
+        face.advanceVariants.set(points, null);
+        return;
+      }
+      const use = { family: alias, ready: variant.ready };
+      face.advanceVariants.set(points, { face: variant, use });
+      loaded.advanceCount++;
+      loaded.advanceBytes += prepared.length;
+      return use;
+    },
     dispose(): void {
       if (disposed) return;
       disposed = true;
       loaded!.references--;
       if (loaded!.references > 0) return;
-      for (const face of loaded!.faces) removeFace(face);
+      for (const face of loaded!.faces) {
+        for (const variant of face.advanceVariants?.values() ?? []) {
+          if (variant) removeFace(variant.face);
+        }
+        face.advanceVariants?.clear();
+        face.advanceBytes = undefined;
+        removeFace(face);
+      }
       loadedByConfig.delete(config);
     },
   };

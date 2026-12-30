@@ -12,7 +12,13 @@ import type { EChartsType } from 'echarts/core';
 import type { PdfjsConfig } from '../utils/pdfRenderer';
 import type { AffineMatrix } from './coordinateTransform';
 import type { ExternalMediaPolicy } from '../utils/urlSafety';
-import type { FontLineHeightUnitResolver } from './ConfiguredFontLoader';
+import type {
+  FontFaceConfig,
+  FontLineHeightUnitResolver,
+  FontFaceMetricsResolver,
+  FontAdvanceResolver,
+} from './ConfiguredFontLoader';
+import type { EmbeddedFontLimits } from './EmbeddedFontLoader';
 
 export interface RenderContext {
   presentation: PresentationData;
@@ -34,8 +40,16 @@ export interface RenderContext {
   asyncTasks?: Promise<void>[];
   /** Explicit host FontFace metrics, scoped to this render's configured faces. */
   fontLineHeightUnit?: FontLineHeightUnitResolver;
+  /** Original decoration and physical weight data for this render's live configured faces. */
+  fontFaceMetrics?: FontFaceMetricsResolver;
+  /** Native horizontal advance faces owned by this render's configured byte fonts. */
+  fontAdvanceFont?: FontAdvanceResolver;
   /** Font settlement lets metric-dependent styles fall back after a failed load. */
   configuredFontsReady?: Promise<void>;
+  /** Explicit host font resources shared with vector-metafile text rendering. */
+  fontFaces?: readonly FontFaceConfig[];
+  metafileTextMetrics?: 'office' | 'gdi' | 'powerpoint-mac';
+  embeddedFontLimits?: EmbeddedFontLimits;
   /** Presentation-specific embedded CSS families referenced by this render. */
   usedEmbeddedFontFamilies?: Set<string>;
   /** Aborted when the owning slide is disposed; async renderers must stop late writes. */

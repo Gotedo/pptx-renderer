@@ -11,6 +11,11 @@ import {
 } from '../model/placeholderMatching';
 import { SafeXmlNode } from '../parser/XmlParser';
 import { RenderContext } from './RenderContext';
+import {
+  defaultParagraphBaseline,
+  measureCssLineBaseline,
+  normalizePercentageLineCells,
+} from './FontLineCell';
 import type { TextBody, TextParagraph, TextRun } from '../model/nodes/ShapeNode';
 import { PlaceholderInfo } from '../model/nodes/BaseNode';
 import { resolveColor, resolveColorToCss, resolveFill } from './StyleResolver';
@@ -399,6 +404,7 @@ interface MergedRunStyle {
   color?: string;
   fontFamily?: string;
   fontFamilyStack?: string[];
+  symbolFontFamilyStack?: string[];
   hlinkClick?: string;
   hlinkSlideIndex?: number;
   hlinkTooltip?: string;
@@ -549,6 +555,10 @@ function mergeRunProps(target: MergedRunStyle, rPr: SafeXmlNode, ctx: RenderCont
     target.fontFamily = fontFamilyStack[0];
     target.fontFamilyStack = fontFamilyStack;
   }
+  const symbolTypeface = rPr.child('sym').attr('typeface');
+  if (symbolTypeface) {
+    target.symbolFontFamilyStack = resolveThemeFontStack([symbolTypeface], ctx, languageHints);
+  }
 
   // Hyperlink
   const hlinkClick = rPr.child('hlinkClick');
@@ -567,7 +577,9 @@ function mergeRunProps(target: MergedRunStyle, rPr: SafeXmlNode, ctx: RenderCont
     const rel = rId ? ctx.slide.rels.get(rId) : undefined;
     const action = hlinkClick.attr('action');
     const slideIndex = resolveSlideNavigationIndex(ctx, action, rel);
-    if (slideIndex !== undefined && ctx.onNavigate) {
+    // The destination also determines hyperlink styling in static renders.
+    // A host callback controls navigation, not the authored text appearance.
+    if (slideIndex !== undefined) {
       target.hlinkSlideIndex = slideIndex;
       target.hlinkTooltip = hlinkClick.attr('tooltip');
       if (target.underline === undefined) target.underline = true;
@@ -984,10 +996,13 @@ function nextTabCandidate(
   tabStops: NonNullable<MergedParagraphStyle['tabStops']>,
   defaultTabSize: number,
 ): { position: number; align: string } {
-  const explicit = tabStops.find((candidate) => candidate.position > cursor + 0.01);
+  // Inline boxes use 1/64px layout units. Two measured edges plus scale
+  // conversion can leave a reached stop just under its authored coordinate.
+  const tolerance = 1 / 32;
+  const explicit = tabStops.find((candidate) => candidate.position > cursor + tolerance);
   if (explicit) return explicit;
   return {
-    position: (Math.floor(cursor / defaultTabSize) + 1) * defaultTabSize,
+    position: (Math.floor((cursor + tolerance) / defaultTabSize) + 1) * defaultTabSize,
     align: 'l',
   };
 }
@@ -1003,7 +1018,21 @@ function applyExplicitTabLayout(
   if (!paragraph.isConnected || offsetSize <= 0) return;
   const paragraphRect = paragraph.getBoundingClientRect();
   const renderedSize = axis === 'vertical' ? paragraphRect.height : paragraphRect.width;
-  const scale = renderedSize / offsetSize;
+  // offsetWidth/Height rounds fractional layout sizes to integers. Using it as
+  // the scale makes an exact stop appear just before itself, collapsing the next
+  // adjacent tab. Preserve the computed border-box size before measuring cursors.
+  const css = getComputedStyle(paragraph);
+  const axisSize = parseFloat(axis === 'vertical' ? css.height : css.width);
+  const sides =
+    axis === 'vertical'
+      ? [css.paddingTop, css.paddingBottom, css.borderTopWidth, css.borderBottomWidth]
+      : [css.paddingLeft, css.paddingRight, css.borderLeftWidth, css.borderRightWidth];
+  const layoutSize =
+    css.boxSizing === 'border-box'
+      ? axisSize
+      : axisSize + sides.reduce((sum, value) => sum + (parseFloat(value) || 0), 0);
+  const scale =
+    renderedSize / (Number.isFinite(layoutSize) && layoutSize > 0 ? layoutSize : offsetSize);
   if (!Number.isFinite(scale) || scale <= 0) return;
 
   for (const [index, marker] of markers.entries()) {
@@ -1090,6 +1119,47 @@ function withConnectedTextMeasurement(
     root.style.pointerEvents = previous.pointerEvents;
     root.style.contain = previous.contain;
   }
+}
+
+/** Detect physical lines without letting adjacent inline runs count as wraps. */
+function hasWrappedTextRuns(
+  paragraph: HTMLElement,
+  runs: readonly { element: HTMLElement }[],
+  ctx: RenderContext,
+): boolean {
+  let multiline = false;
+  withConnectedTextMeasurement(paragraph, ctx, () => {
+    // Rect tops are comparable only in an axis-aligned horizontal text plane.
+    for (
+      let ancestor: HTMLElement | null = paragraph;
+      ancestor;
+      ancestor = ancestor.parentElement
+    ) {
+      const transform = getComputedStyle(ancestor).transform;
+      if (transform && transform !== 'none') {
+        if (typeof DOMMatrixReadOnly === 'undefined') return;
+        const matrix = new DOMMatrixReadOnly(transform);
+        if (!matrix.is2D || Math.abs(matrix.b) > 1e-5 || Math.abs(matrix.c) > 1e-5) return;
+      }
+    }
+    let first: DOMRect | undefined;
+    for (const run of runs) {
+      const range = document.createRange();
+      range.selectNodeContents(run.element);
+      if (typeof range.getClientRects !== 'function') return;
+      for (const rect of range.getClientRects()) {
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        if (!first) first = rect;
+        else if (
+          Math.abs(rect.top - first.top) > Math.max(1, Math.min(rect.height, first.height) * 0.5)
+        ) {
+          multiline = true;
+          return;
+        }
+      }
+    }
+  });
+  return multiline;
 }
 
 function scheduleTerminalHangingPunctuation(
@@ -1276,6 +1346,8 @@ interface RenderTextBodyOptions {
   verticalTextMode?: DrawingMLVerticalTextMode;
   /** Fallback CSS line-height when OOXML inheritance does not specify one. */
   defaultLineHeight?: string;
+  /** Tables own their paragraph strut instead of inheriting the host page font. */
+  isTableText?: boolean;
   /** Collapse paragraph spacing outside the first/last visible paragraph. */
   trimOuterParagraphSpacing?: boolean;
   /** Treat absolute line spacing as inter-line spacing for a single-line paragraph. */
@@ -1357,6 +1429,14 @@ export function renderTextBody(
     if (lsr !== undefined) lnSpcReduction = lsr; // e.g., 20000 = 20%
   }
 
+  // Native shrinking normAutofit quantizes displayed glyph sizes to whole points.
+  // Paragraph sizing remains fractional outside the verified uniform compact
+  // spacing lane below. Preserve unscaled/growing, zero and sub-point text.
+  const scaledGlyphFontSize = (points: number): number => {
+    const scaled = points * fontScale;
+    return fontScale > 0 && fontScale < 1 && scaled >= 1 ? Math.round(scaled) : scaled;
+  };
+
   const bulletCounters = new Map<string, number>();
   const visibleParagraphIndexes = textBody.paragraphs
     .map((paragraph, index) => ({
@@ -1372,6 +1452,8 @@ export function renderTextBody(
 
   for (const [paragraphIndex, paragraph] of textBody.paragraphs.entries()) {
     const paraDiv = document.createElement('div');
+    const nativePaintRuns: { element: HTMLElement; bold: boolean; italic: boolean }[] = [];
+    const nativeAdvanceTasks: Promise<void>[] = [];
     paraDiv.style.width = '100%';
     paraDiv.style.minWidth = '0px';
     paraDiv.style.maxWidth = '100%';
@@ -1510,10 +1592,56 @@ export function renderTextBody(
       mergeRunProps(paragraphRunStyle, paragraphRunProperties, ctx);
     }
     const effectiveFontSize = paragraphRunStyle.fontSize ?? 12;
+    const paragraphFonts = resolvedTextFontStack(
+      paragraphRunStyle,
+      paragraphRunProperties,
+      ctx,
+      options?.cellTextFontFamily,
+    );
+    const metricFamily = paragraphFonts?.[0];
+    const hasExplicitMetricUnit =
+      metricFamily !== undefined &&
+      ctx.fontLineHeightUnit?.(
+        metricFamily,
+        paragraphRunStyle.bold === true,
+        paragraphRunStyle.italic === true,
+      ) !== undefined;
+    // Native controls distinguish compact reduced spacing from spacious lines:
+    // a uniform compact paragraph uses the quantized glyph's font and size as
+    // its strut. Mixed runs and explicit metric/container lanes keep their input.
+    const uniformCompactAutofit =
+      !options?.isVerticalText &&
+      !options?.isTableText &&
+      !hasExplicitMetricUnit &&
+      paragraph.runs.some((run) => !!run.text?.trim()) &&
+      fontScale > 0 &&
+      fontScale < 1 &&
+      effectiveFontSize * fontScale >= 1 &&
+      lnSpcReduction > 0 &&
+      merged.lineHeightPercent !== undefined &&
+      merged.lineHeightPercent > lnSpcReduction &&
+      merged.lineHeightPercent - lnSpcReduction < 1 &&
+      paragraph.runs.every((run) => {
+        if (run.math || run.properties?.child('sym').exists()) return false;
+        if (run.text == null) return true;
+        const style = { ...defaultRunStyle };
+        if (options?.cellTextBold !== undefined) style.bold = options.cellTextBold;
+        if (options?.cellTextItalic !== undefined) style.italic = options.cellTextItalic;
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return (
+          style.fontSize === paragraphRunStyle.fontSize &&
+          style.bold === paragraphRunStyle.bold &&
+          style.italic === paragraphRunStyle.italic &&
+          !style.baseline &&
+          !paragraphRunStyle.baseline &&
+          JSON.stringify(style.fontFamilyStack ?? style.fontFamily) ===
+            JSON.stringify(paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily)
+        );
+      });
     // Browser line boxes include a "strut" based on the block element's own font size.
     // Keep the paragraph block in sync with Office's effective run size so tiny
     // multi-paragraph labels do not inherit a 13px page font and overflow their boxes.
-    paraDiv.style.fontSize = `${effectiveFontSize * fontScale}pt`;
+    paraDiv.style.fontSize = `${uniformCompactAutofit ? scaledGlyphFontSize(effectiveFontSize) : effectiveFontSize * fontScale}pt`;
     if (!firstVisibleTextRun) {
       const paragraphFont = paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily;
       if (paragraphFont) paraDiv.style.fontFamily = cssFontFamilyStack(paragraphFont);
@@ -1524,31 +1652,45 @@ export function renderTextBody(
     const trimSpaceAfter =
       options?.trimOuterParagraphSpacing && paragraphIndex === lastVisibleParagraphIndex;
 
+    // Native PowerPoint quantizes authored point margins to whole points,
+    // including half-up ties. Percentage spacing retains its fractional line unit.
     if (trimSpaceBefore) {
       paraDiv.style.marginTop = '0px';
     } else if (merged.spaceBefore !== undefined) {
-      paraDiv.style.marginTop = `${merged.spaceBefore}pt`;
+      paraDiv.style.marginTop = `${Math.round(merged.spaceBefore)}pt`;
     } else if (merged.spaceBeforePct !== undefined) {
       paraDiv.style.marginTop = `${officeLinePoints(merged.spaceBeforePct, effectiveFontSize)}pt`;
     }
     if (trimSpaceAfter) {
       paraDiv.style.marginBottom = '0px';
     } else if (merged.spaceAfter !== undefined) {
-      paraDiv.style.marginBottom = `${merged.spaceAfter}pt`;
+      paraDiv.style.marginBottom = `${Math.round(merged.spaceAfter)}pt`;
     } else if (merged.spaceAfterPct !== undefined) {
       paraDiv.style.marginBottom = `${officeLinePoints(merged.spaceAfterPct, effectiveFontSize)}pt`;
+    }
+
+    // The ordinary font cascade needs the same trailing-edge treatment as
+    // explicit font metrics. Retaining the last half-leading lifts bottom-
+    // anchored text and changes centered text's placement.
+    if (
+      options?.trimOuterParagraphSpacing &&
+      paragraphIndex === textBody.paragraphs.length - 1 &&
+      (merged.lineHeightPercent ?? 1) > 1 &&
+      !options?.isVerticalText
+    ) {
+      paraDiv.style.marginBottom = `-${officeLinePoints((merged.lineHeightPercent! - 1) / 2, effectiveFontSize) * fontScale}pt`;
     }
 
     // Complete host-supplied metric overrides provide a real font line unit.
     // Keep unconfigured fonts on the existing cascade, rather than replacing
     // its calibrated fallback with a constant from one presentation's fonts.
-    const paragraphFonts = resolvedTextFontStack(
-      paragraphRunStyle,
-      paragraphRunProperties,
-      ctx,
-      options?.cellTextFontFamily,
-    );
-    const metricFamily = paragraphFonts?.[0];
+    if ((options?.isTableText || uniformCompactAutofit) && paragraphFonts) {
+      paraDiv.style.fontFamily = cssFontFamilyStack(paragraphFonts);
+    }
+    if (uniformCompactAutofit) {
+      paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
+      paraDiv.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
+    }
     let hasFontMetrics = false;
     const metricRunStyles: {
       element: HTMLElement;
@@ -1672,13 +1814,20 @@ export function renderTextBody(
       const marginLeft = merged.marginLeft;
       const textIndent = merged.textIndent;
       const useHangingBulletGutter =
-        marginLeft !== undefined && marginLeft > 0 && textIndent !== undefined && textIndent < 0;
+        marginLeft !== undefined && marginLeft >= 0 && textIndent !== undefined && textIndent < 0;
       if (useHangingBulletGutter) {
+        // PowerPoint keeps an overhanging marker at the text-box edge while
+        // retaining the full hanging indent as the marker-to-text gutter.
         const markerLeft = Math.max(0, marginLeft + textIndent);
-        const markerWidth = Math.max(0, marginLeft - markerLeft);
-        paraDiv.style.textIndent = '0px';
+        const markerWidth = -textIndent;
+        const overhang = Math.max(0, -marginLeft - textIndent);
+        // Only the first line follows the marker gutter. Wrapped continuation
+        // lines retain marL, including when the gutter exceeds that margin.
+        paraDiv.style.textIndent = `${overhang}px`;
+        bulletSpan.style.textIndent = '0px';
         if (merged.align === 'ctr' || merged.align === 'r') {
-          paraDiv.style.paddingLeft = '0px';
+          paraDiv.style.paddingLeft = overhang > 0 ? `${marginLeft}px` : '0px';
+          paraDiv.style.textIndent = overhang > 0 ? `${-marginLeft}px` : '0px';
           bulletSpan.style.display = 'inline-block';
           bulletSpan.style.width = `${markerWidth}px`;
           bulletSpan.style.whiteSpace = 'pre';
@@ -1724,7 +1873,7 @@ export function renderTextBody(
         keepRunFontStyle(bulletSpan, false, false);
       }
       const bulletFontSize = merged.bulletSizePt ?? effectiveFontSize * (merged.bulletSizePct ?? 1);
-      bulletSpan.style.fontSize = `${bulletFontSize * fontScale}pt`;
+      bulletSpan.style.fontSize = `${scaledGlyphFontSize(bulletFontSize)}pt`;
       // Bullet color: explicit buClr > first visible run text color > inherited defaults > fallback.
       let bulletColor: string | undefined;
       const firstVisibleRunTextColor = (): string | undefined => {
@@ -1780,8 +1929,12 @@ export function renderTextBody(
     const explicitTabMarkers: HTMLElement[] = [];
     const hasSupportedVerticalTabAlignment =
       !options?.isVerticalText || merged.tabStops?.every((tab) => tab.align === 'l');
+    // CSS skips a default stop when its gap is less than half a space glyph.
+    // Office uses the authored grid even for that small gap. Reuse the measured
+    // tab layout for horizontal LTR defaults; keep unverified axes/alignment on CSS.
     const canResolveExplicitTabs =
-      !!merged.tabStops?.length &&
+      (!!merged.tabStops?.length ||
+        (!options?.isVerticalText && (merged.defaultTabSize ?? 96) > 0)) &&
       merged.rtl !== true &&
       hasSupportedVerticalTabAlignment &&
       (merged.align === undefined || merged.align === 'l');
@@ -1963,7 +2116,7 @@ export function renderTextBody(
       // Apply run styles (with normAutofit fontScale)
       // Default to 12pt if no font size specified at any inheritance level
       const fontSize = runStyle.fontSize || 12;
-      element.style.fontSize = `${fontSize * fontScale}pt`;
+      element.style.fontSize = `${scaledGlyphFontSize(fontSize)}pt`;
       // Bold: explicit run rPr > cellTextBold (table style tcTxStyle) > inherited styles
       const hasExplicitRunBold = run.properties?.attr('b') !== undefined;
       if (hasExplicitRunBold ? runStyle.bold : (options?.cellTextBold ?? runStyle.bold)) {
@@ -1980,11 +2133,30 @@ export function renderTextBody(
         hasExplicitRunItalic ? runStyle.italic : (options?.cellTextItalic ?? runStyle.italic),
       );
 
+      nativePaintRuns.push({
+        element,
+        bold:
+          (hasExplicitRunBold ? runStyle.bold : (options?.cellTextBold ?? runStyle.bold)) === true,
+        italic:
+          (hasExplicitRunItalic
+            ? runStyle.italic
+            : (options?.cellTextItalic ?? runStyle.italic)) === true,
+      });
       const decorations: string[] = [];
-      if (runStyle.underline) decorations.push('underline');
+      // Text hyperlinks have their own underline in PowerPoint. The ordinary
+      // run-level u="none" suppresses text underlining, not the link underline.
+      if (runStyle.underline || hasRenderableHyperlink(runStyle)) decorations.push('underline');
       if (runStyle.strikethrough) decorations.push('line-through');
       if (decorations.length > 0) {
         element.style.textDecoration = decorations.join(' ');
+      }
+      // Authored horizontal underlines follow the face's metrics and continue
+      // through descenders. PowerPoint hyperlinks have a separate underline lane.
+      if (runStyle.underline && !hasRenderableHyperlink(runStyle) && !options?.isVerticalText) {
+        element.style.textDecorationSkipInk = 'none';
+        element.style.textUnderlinePosition = 'from-font';
+        element.style.textDecorationThickness = 'from-font';
+        element.style.textUnderlineOffset = 'auto';
       }
       if (runStyle.highlightColor) {
         element.style.backgroundColor = runStyle.highlightColor;
@@ -2118,7 +2290,7 @@ export function renderTextBody(
       // Native PowerPoint treats zero as the kerning opt-out, rather than a
       // threshold that every font size meets. Positive values remain thresholds.
       if (runStyle.kern !== undefined) {
-        const effectivePt = (runStyle.fontSize || 12) * fontScale;
+        const effectivePt = scaledGlyphFontSize(runStyle.fontSize || 12);
         element.style.fontKerning =
           runStyle.kern > 0 && effectivePt >= runStyle.kern ? 'normal' : 'none';
       }
@@ -2138,6 +2310,52 @@ export function renderTextBody(
         // Reduce font size for super/subscript
         if (Math.abs(shiftPct) >= 20) {
           element.style.fontSize = `${fontSize * fontScale * 0.65}pt`;
+        }
+      }
+
+      if (
+        !options?.isVerticalText &&
+        !run.math &&
+        !runStyle.symbolFontFamilyStack &&
+        runFonts?.length
+      ) {
+        const paint = nativePaintRuns[nativePaintRuns.length - 1];
+        const font = ctx.fontAdvanceFont?.(
+          runFonts[0],
+          parseFloat(element.style.fontSize),
+          paint.bold,
+          paint.italic,
+        );
+        if (font) {
+          element.style.fontFamily = cssFontFamilyStack([font.family, ...runFonts]);
+          nativeAdvanceTasks.push(font.ready);
+          ctx.asyncTasks?.push(font.ready);
+          if (!ctx.asyncTasks) void font.ready.catch(() => undefined);
+        }
+      }
+
+      // Office stores legacy symbol-font characters in U+F000..U+F0FF.
+      // a:sym is independent of a:latin; scope it to those characters so a mixed
+      // run retains its ordinary text face, hyperlink and whitespace behavior.
+      if (!run.math && runStyle.symbolFontFamilyStack && /[\uF000-\uF0FF]/u.test(run.text ?? '')) {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        const textNodes: Text[] = [];
+        while (walker.nextNode()) textNodes.push(walker.currentNode as Text);
+        for (const textNode of textNodes) {
+          if (!/[\uF000-\uF0FF]/u.test(textNode.data)) continue;
+          const fragment = document.createDocumentFragment();
+          for (const part of textNode.data.split(/([\uF000-\uF0FF]+)/u)) {
+            if (!part) continue;
+            if (/^[\uF000-\uF0FF]/u.test(part)) {
+              const symbol = document.createElement('span');
+              symbol.style.fontFamily = cssFontFamilyStack(runStyle.symbolFontFamilyStack);
+              symbol.textContent = part;
+              fragment.appendChild(symbol);
+            } else {
+              fragment.appendChild(document.createTextNode(part));
+            }
+          }
+          textNode.replaceWith(fragment);
         }
       }
 
@@ -2161,6 +2379,7 @@ export function renderTextBody(
 
     // HTML discards the empty line after a final <br>. DrawingML retains it,
     // including when endParaRPr inherits its size instead of declaring @sz.
+    let terminalNativeStyle: MergedRunStyle | undefined;
     const lastRun = paragraph.runs[paragraph.runs.length - 1];
     if (lastRun?.text === '\n') {
       const endStyle = getParagraphDefaultRunStyle(merged, ctx);
@@ -2171,19 +2390,637 @@ export function renderTextBody(
       const endFont = endStyle.fontFamilyStack ?? endStyle.fontFamily;
       if (endFont) spacer.style.fontFamily = cssFontFamilyStack(endFont);
       keepRunFontStyle(spacer, endStyle.bold, endStyle.italic);
+      terminalNativeStyle = endStyle;
+      nativePaintRuns.push({
+        element: spacer,
+        bold: endStyle.bold === true,
+        italic: endStyle.italic === true,
+      });
       const target = currentLineDiv ?? paraDiv;
       target.appendChild(spacer);
     }
 
+    const paragraphFontsReady = nativeAdvanceTasks.length
+      ? Promise.all([ctx.configuredFontsReady, ...nativeAdvanceTasks]).then(() => undefined)
+      : ctx.configuredFontsReady;
+
+    // Native controls use a font-independent line cell for unscaled, explicitly
+    // double/triple-spaced bullet paragraphs. Keep other spacing/fit lanes on
+    // their existing cascade. Embedded faces need their separate load lifecycle.
+    const nativeSpacedBullet =
+      effectiveFontSize >= 1 &&
+      fontScale === 1 &&
+      lnSpcReduction === 0 &&
+      !options?.isVerticalText &&
+      !options?.isTableText &&
+      !hasExplicitMetricUnit &&
+      !merged.rtl &&
+      (getEffectiveBodyPrChild(textBody, 'spAutoFit')?.exists() ||
+        getEffectiveBodyPrChild(textBody, 'noAutofit')?.exists()) &&
+      !getEffectiveBodyPrChild(textBody, 'normAutofit')?.exists() &&
+      textBody.bodyProperties?.attr('wrap') === 'square' &&
+      lastRun?.text !== '\n' &&
+      !!bulletPrefix &&
+      merged.bulletChar === '\u2022' &&
+      !!merged.bulletFont &&
+      !merged.bulletFont.startsWith('+') &&
+      merged.align !== 'ctr' &&
+      merged.align !== 'r' &&
+      merged.lineHeightPercent !== undefined &&
+      merged.lineHeightPercent >= 2 &&
+      merged.lineHeightPercent <= 3 &&
+      paragraph.properties?.child('lnSpc').child('spcPct').exists() &&
+      !paragraphFonts?.some((family) => ctx.usedEmbeddedFontFamilies?.has(family)) &&
+      paragraph.runs.some((run) => !!run.text?.trim()) &&
+      paragraph.runs.every((run) => {
+        if (
+          run.math ||
+          run.properties?.child('sym').exists() ||
+          (run.text && /[^\t\n\r\u0020-\u024f\u2000-\u218f]/u.test(run.text))
+        )
+          return false;
+        const style = { ...defaultRunStyle };
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return (
+          style.fontSize === paragraphRunStyle.fontSize &&
+          style.bold === paragraphRunStyle.bold &&
+          style.italic === paragraphRunStyle.italic &&
+          !style.baseline &&
+          !paragraphRunStyle.baseline &&
+          JSON.stringify(style.fontFamilyStack ?? style.fontFamily) ===
+            JSON.stringify(paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily)
+        );
+      });
+    if (nativeSpacedBullet && paragraphFonts) {
+      const task = Promise.resolve(paragraphFontsReady).then(() => {
+        if (ctx.signal?.aborted) return;
+        const c = document.createElement('canvas').getContext('2d');
+        const marker = paraDiv.firstElementChild as HTMLElement | null;
+        if (!c || !marker) return;
+        const px = (effectiveFontSize * 4) / 3;
+        const textFont = `${paragraphRunStyle.italic ? 'italic' : 'normal'} ${paragraphRunStyle.bold ? 'bold' : 'normal'} ${effectiveFontSize}pt ${cssFontFamilyStack(paragraphFonts)}`;
+        c.font = textFont;
+        const textMetrics = c.measureText('AgQp');
+        const markerPx = (parseFloat(marker.style.fontSize) * 4) / 3;
+        if (!Number.isFinite(markerPx) || markerPx < 4 / 3) return;
+        const markerFont = `normal ${marker.style.fontSize} ${marker.style.fontFamily || cssFontFamilyStack(paragraphFonts)}`;
+        c.font = markerFont;
+        const markerMetrics = c.measureText('AgQp');
+        const valid = (m: TextMetrics) =>
+          Number.isFinite(m.fontBoundingBoxAscent) &&
+          Number.isFinite(m.fontBoundingBoxDescent) &&
+          m.fontBoundingBoxAscent + m.fontBoundingBoxDescent > 0;
+        if (!valid(textMetrics) || !valid(markerMetrics)) return;
+        const line = px * 1.2 * merged.lineHeightPercent!;
+        const textShift = line * 0.75 - measureCssLineBaseline(textFont, line, textMetrics);
+        const markerShift = line * 0.75 - measureCssLineBaseline(markerFont, line, markerMetrics);
+        paraDiv.style.fontFamily = cssFontFamilyStack(paragraphFonts);
+        paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
+        paraDiv.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
+        paraDiv.style.lineHeight = String(1.2 * merged.lineHeightPercent!);
+        for (const child of paraDiv.children) {
+          const element = child as HTMLElement;
+          if (element === marker) {
+            element.style.fontWeight = 'normal';
+            element.style.fontStyle = 'normal';
+            element.style.lineHeight = `${line}px`;
+          }
+          if (element.style.position !== 'absolute') element.style.position = 'relative';
+          element.style.top = `${element === marker ? markerShift : textShift}px`;
+        }
+        if (trimSpaceAfter && paragraphIndex === textBody.paragraphs.length - 1) {
+          paraDiv.style.marginBottom = `${-Math.max(0, line * 0.25 - textMetrics.fontBoundingBoxDescent)}px`;
+        }
+      });
+      ctx.asyncTasks?.push(task);
+      if (!ctx.asyncTasks) void task.catch(() => undefined);
+    }
+
+    // Native controls use a 1.2em line cell for direct percentage spacing.
+    // Unscaled fitting modes share this cell; highlighted autofit text keeps its
+    // existing paint geometry pending native highlight coverage. Mixed weight and
+    // italic runs can share the cell only when every used variant has identical
+    // font bounds; reset each run explicitly to avoid inheriting the strut's bold.
+    const nativeLineRatio =
+      merged.lineHeightPercent === undefined
+        ? undefined
+        : Math.max(0, merged.lineHeightPercent - lnSpcReduction);
+    const nativeExplicitLineCell =
+      fontScale === 1 &&
+      effectiveFontSize >= 1 &&
+      (getEffectiveBodyPrChild(textBody, 'noAutofit')?.exists() ||
+        (!paragraphRunStyle.highlightColor &&
+          !textBody.paragraphs.some(
+            (p) =>
+              p.properties?.child('defRPr').child('highlight').exists() ||
+              p.runs.some((r) => r.properties?.child('highlight').exists()),
+          ))) &&
+      !options?.isVerticalText &&
+      !options?.isTableText &&
+      !hasExplicitMetricUnit &&
+      !merged.rtl &&
+      paragraph.properties?.child('lnSpc').child('spcPct').exists() &&
+      merged.lineHeightPercent !== undefined &&
+      nativeLineRatio! > 1 &&
+      nativeLineRatio! <= 1.5 &&
+      (merged.bulletNone || (!merged.bulletChar && !merged.bulletAutoNum)) &&
+      !paragraphFonts?.some((family) => ctx.usedEmbeddedFontFamilies?.has(family)) &&
+      paragraph.runs.some((run) => !!run.text?.trim()) &&
+      // The retained empty line has its own endParaRPr. Share the paragraph
+      // cell only when that terminal style uses the same font and point size.
+      (!terminalNativeStyle ||
+        (terminalNativeStyle.fontSize === paragraphRunStyle.fontSize &&
+          !terminalNativeStyle.baseline &&
+          !terminalNativeStyle.highlightColor &&
+          !paragraph.endParaRPr?.child('sym').exists() &&
+          JSON.stringify(terminalNativeStyle.fontFamilyStack ?? terminalNativeStyle.fontFamily) ===
+            JSON.stringify(paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily))) &&
+      paragraph.runs.every((run) => {
+        if (
+          run.math ||
+          run.properties?.child('sym').exists() ||
+          (run.text && /[^\t\n\r\u0020-\u024f\u2000-\u218f]/u.test(run.text))
+        )
+          return false;
+        const style = { ...defaultRunStyle };
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return (
+          style.fontSize === paragraphRunStyle.fontSize &&
+          !style.baseline &&
+          !paragraphRunStyle.baseline &&
+          JSON.stringify(style.fontFamilyStack ?? style.fontFamily) ===
+            JSON.stringify(paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily)
+        );
+      });
+    if (nativeExplicitLineCell && paragraphFonts) {
+      const task = Promise.resolve(paragraphFontsReady).then(() => {
+        if (ctx.signal?.aborted) return;
+        const c = document.createElement('canvas').getContext('2d');
+        if (!c) return;
+        const family = cssFontFamilyStack(paragraphFonts),
+          px = (effectiveFontSize * 4) / 3;
+        const font = `${paragraphRunStyle.italic ? 'italic' : 'normal'} ${paragraphRunStyle.bold ? 'bold' : 'normal'} ${effectiveFontSize}pt ${family}`;
+        c.font = font;
+        const m = c.measureText('AgQp');
+        if (
+          !Number.isFinite(m.fontBoundingBoxAscent) ||
+          !Number.isFinite(m.fontBoundingBoxDescent) ||
+          m.fontBoundingBoxAscent + m.fontBoundingBoxDescent <= 0
+        )
+          return;
+        for (const run of nativePaintRuns) {
+          c.font = `${run.italic ? 'italic' : 'normal'} ${run.bold ? 'bold' : 'normal'} ${effectiveFontSize}pt ${family}`;
+          const variant = c.measureText('AgQp');
+          if (
+            variant.fontBoundingBoxAscent !== m.fontBoundingBoxAscent ||
+            variant.fontBoundingBoxDescent !== m.fontBoundingBoxDescent
+          )
+            return;
+        }
+        const line = px * 1.2 * nativeLineRatio!;
+        const baseline = measureCssLineBaseline(font, line, m);
+        const shift = line * 0.75 - baseline;
+        paraDiv.style.fontFamily = family;
+        paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
+        paraDiv.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
+        paraDiv.style.lineHeight = String(1.2 * nativeLineRatio!);
+        for (const run of nativePaintRuns) {
+          run.element.style.fontWeight = run.bold ? 'bold' : 'normal';
+          run.element.style.fontStyle = run.italic ? 'italic' : 'normal';
+          run.element.style.position = 'relative';
+          run.element.style.top = `${shift}px`;
+        }
+        if (options?.trimOuterParagraphSpacing && paragraphIndex === textBody.paragraphs.length - 1)
+          paraDiv.style.marginBottom = `${-Math.max(0, line * 0.25 - m.fontBoundingBoxDescent)}px`;
+      });
+      ctx.asyncTasks?.push(task);
+      if (!ctx.asyncTasks) void task.catch(() => undefined);
+    }
+    // Default numbered lists own their font strut independently of the host UI.
+    // Markers follow the paragraph weight; a regular marker changes both its
+    // native outline and its baseline when the source text is bold.
+    const nativeDefaultNumberCell =
+      fontScale === 1 &&
+      effectiveFontSize >= 1 &&
+      (getEffectiveBodyPrChild(textBody, 'noAutofit')?.exists() ||
+        getEffectiveBodyPrChild(textBody, 'spAutoFit')?.exists()) &&
+      !options?.isVerticalText &&
+      !options?.isTableText &&
+      !hasExplicitMetricUnit &&
+      !merged.rtl &&
+      merged.bulletAutoNum &&
+      !merged.bulletNone &&
+      merged.lineHeightPercent === undefined &&
+      merged.lineHeightAbsolute === undefined &&
+      !paragraphFonts?.some((family) => ctx.usedEmbeddedFontFamilies?.has(family)) &&
+      paragraph.runs.some((run) => !!run.text?.trim()) &&
+      paragraph.runs[paragraph.runs.length - 1]?.text !== '\n' &&
+      paragraph.runs.every((run) => {
+        if (
+          run.math ||
+          run.properties?.child('sym').exists() ||
+          (run.text && /[^\t\n\r\u0020-\u024f\u2000-\u218f]/u.test(run.text))
+        )
+          return false;
+        const style = { ...defaultRunStyle };
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return (
+          style.fontSize === paragraphRunStyle.fontSize &&
+          !style.baseline &&
+          !paragraphRunStyle.baseline &&
+          JSON.stringify(style.fontFamilyStack ?? style.fontFamily) ===
+            JSON.stringify(paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily)
+        );
+      });
+    if (nativeDefaultNumberCell && paragraphFonts) {
+      const task = Promise.resolve(paragraphFontsReady).then(() => {
+        if (ctx.signal?.aborted) return;
+        const c = document.createElement('canvas').getContext('2d'),
+          marker = paraDiv.firstElementChild as HTMLElement | null;
+        if (!c || !marker) return;
+        const family = cssFontFamilyStack(paragraphFonts),
+          font = `${paragraphRunStyle.italic ? 'italic' : 'normal'} ${paragraphRunStyle.bold ? 'bold' : 'normal'} ${effectiveFontSize}pt ${family}`;
+        c.font = font;
+        const m = c.measureText('AgQp');
+        if (
+          !Number.isFinite(m.fontBoundingBoxAscent) ||
+          !Number.isFinite(m.fontBoundingBoxDescent) ||
+          m.fontBoundingBoxAscent + m.fontBoundingBoxDescent <= 0
+        )
+          return;
+        for (const run of nativePaintRuns) {
+          c.font = `${run.italic ? 'italic' : 'normal'} ${run.bold ? 'bold' : 'normal'} ${effectiveFontSize}pt ${family}`;
+          const v = c.measureText('AgQp');
+          if (
+            v.fontBoundingBoxAscent !== m.fontBoundingBoxAscent ||
+            v.fontBoundingBoxDescent !== m.fontBoundingBoxDescent
+          )
+            return;
+        }
+        const line = ((effectiveFontSize * 4) / 3) * 1.2,
+          markerFont = `${paragraphRunStyle.italic ? 'italic' : 'normal'} ${paragraphRunStyle.bold ? 'bold' : 'normal'} ${marker.style.fontSize} ${marker.style.fontFamily || family}`;
+        c.font = markerFont;
+        const mm = c.measureText('AgQp');
+        if (
+          !Number.isFinite(mm.fontBoundingBoxAscent) ||
+          !Number.isFinite(mm.fontBoundingBoxDescent)
+        )
+          return;
+        const textBaseline = measureCssLineBaseline(font, line, m),
+          markerBaseline = measureCssLineBaseline(markerFont, line, mm);
+        paraDiv.style.fontFamily = family;
+        paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
+        paraDiv.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
+        paraDiv.style.lineHeight = '1.2';
+        for (const run of nativePaintRuns) {
+          run.element.style.fontWeight = run.bold ? 'bold' : 'normal';
+          run.element.style.fontStyle = run.italic ? 'italic' : 'normal';
+        }
+        marker.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
+        marker.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
+        marker.style.lineHeight = `${line}px`;
+        marker.style.top = `${textBaseline - markerBaseline}px`;
+      });
+      ctx.asyncTasks?.push(task);
+      if (!ctx.asyncTasks) void task.catch(() => undefined);
+    }
+    // Default body text uses its own font strut and an ascent-bounded baseline.
+    // Multiline bodies share this cell for authored 100% spacing.
+    // Single-line percentage text, titles/metadata, point spacing, metric
+    // overrides and shrinking text retain their separate contracts. Numbered markers
+    // retain the verified default-number lane above.
+    const reducedBodyCell =
+      lnSpcReduction > 0 &&
+      lnSpcReduction <= 0.1 &&
+      (merged.lineHeightPercent === undefined ||
+        (merged.lineHeightPercent >= 1 && merged.lineHeightPercent <= 1.5)) &&
+      !paragraphRunStyle.highlightColor &&
+      !paragraph.runs.some((run) => run.properties?.child('highlight').exists());
+    const bodyLineRatio = reducedBodyCell ? (merged.lineHeightPercent ?? 1) - lnSpcReduction : 1;
+    const nativeDefaultBodyCell =
+      fontScale === 1 &&
+      !suppressBullet &&
+      (!merged.bulletAutoNum || merged.bulletNone) &&
+      !options?.compactSingleLineSpacing &&
+      effectiveFontSize >= 1 &&
+      (lnSpcReduction === 0 || reducedBodyCell) &&
+      !options?.isVerticalText &&
+      !options?.isTableText &&
+      !hasExplicitMetricUnit &&
+      !merged.rtl &&
+      (merged.lineHeightPercent === undefined ||
+        merged.lineHeightPercent === 1 ||
+        reducedBodyCell) &&
+      !merged.lineHeightAbsolute &&
+      !paragraphFonts?.some((family) => ctx.usedEmbeddedFontFamilies?.has(family)) &&
+      paragraph.runs.some((run) => !!run.text?.trim()) &&
+      paragraph.runs[paragraph.runs.length - 1]?.text !== '\n' &&
+      paragraph.runs.every((run) => {
+        if (
+          run.math ||
+          run.properties?.child('sym').exists() ||
+          (run.text && /[^\t\n\r\u0020-\u024f\u2000-\u218f]/u.test(run.text))
+        )
+          return false;
+        const style = { ...defaultRunStyle };
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return (
+          style.fontSize === paragraphRunStyle.fontSize &&
+          !style.baseline &&
+          !paragraphRunStyle.baseline &&
+          JSON.stringify(style.fontFamilyStack ?? style.fontFamily) ===
+            JSON.stringify(paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily)
+        );
+      });
+    if (nativeDefaultBodyCell && paragraphFonts) {
+      const task = Promise.resolve(paragraphFontsReady).then(() => {
+        if (ctx.signal?.aborted) return;
+        const c = document.createElement('canvas').getContext('2d'),
+          marker = paraDiv.firstElementChild as HTMLElement | null;
+        if (!c) return;
+        const family = cssFontFamilyStack(paragraphFonts),
+          font = `${paragraphRunStyle.italic ? 'italic' : 'normal'} ${paragraphRunStyle.bold ? 'bold' : 'normal'} ${effectiveFontSize}pt ${family}`;
+        c.font = font;
+        const m = c.measureText('AgQp');
+        if (
+          !Number.isFinite(m.fontBoundingBoxAscent) ||
+          !Number.isFinite(m.fontBoundingBoxDescent) ||
+          m.fontBoundingBoxAscent <= 0 ||
+          m.fontBoundingBoxDescent < 0 ||
+          m.fontBoundingBoxAscent + m.fontBoundingBoxDescent <= 0
+        )
+          return;
+        for (const run of nativePaintRuns) {
+          c.font = `${run.italic ? 'italic' : 'normal'} ${run.bold ? 'bold' : 'normal'} ${effectiveFontSize}pt ${family}`;
+          const v = c.measureText('AgQp');
+          if (
+            v.fontBoundingBoxAscent !== m.fontBoundingBoxAscent ||
+            v.fontBoundingBoxDescent !== m.fontBoundingBoxDescent
+          )
+            return;
+        }
+        // A single authored-100% line retains its existing leading. Native
+        // soft breaks and physical wraps use the same cells as multiple body
+        // paragraphs; measure wrapping before changing the paragraph strut.
+        if (
+          merged.lineHeightPercent === 1 &&
+          lnSpcReduction === 0 &&
+          firstVisibleParagraphIndex === lastVisibleParagraphIndex &&
+          !paragraph.runs.some((run) => run.text === '\n') &&
+          !hasWrappedTextRuns(paraDiv, nativePaintRuns, ctx)
+        )
+          return;
+        const base = ((effectiveFontSize * 4) / 3) * 1.2;
+        const line = base * bodyLineRatio;
+        // Reduction removes leading without shrinking glyphs. At/below single
+        // spacing the removed leading comes from the native default cell.
+        const targetBaseline =
+          bodyLineRatio > 1 ? line * 0.75 : defaultParagraphBaseline(base, m) - (base - line);
+        const shift = targetBaseline - measureCssLineBaseline(font, line, m);
+        paraDiv.style.fontFamily = family;
+        paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
+        paraDiv.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
+        paraDiv.style.lineHeight = String(1.2 * bodyLineRatio);
+        for (const run of nativePaintRuns) {
+          run.element.style.fontWeight = run.bold ? 'bold' : 'normal';
+          run.element.style.fontStyle = run.italic ? 'italic' : 'normal';
+          run.element.style.position = 'relative';
+          run.element.style.top = `${shift}px`;
+        }
+        if (marker && bulletPrefix) {
+          marker.style.fontWeight = 'normal';
+          marker.style.fontStyle = 'normal';
+          if (marker.querySelector('svg')) {
+            // A zero-height SVG gutter already starts at the paragraph baseline.
+            marker.style.top = `${shift}px`;
+          } else {
+            const markerFont = `normal normal ${marker.style.fontSize} ${marker.style.fontFamily || family}`;
+            c.font = markerFont;
+            const mm = c.measureText('AgQp');
+            if (
+              Number.isFinite(mm.fontBoundingBoxAscent) &&
+              Number.isFinite(mm.fontBoundingBoxDescent) &&
+              mm.fontBoundingBoxAscent + mm.fontBoundingBoxDescent > 0
+            ) {
+              marker.style.lineHeight = `${line}px`;
+              marker.style.top = `${targetBaseline - measureCssLineBaseline(markerFont, line, mm)}px`;
+            }
+          }
+        }
+      });
+      ctx.asyncTasks?.push(task);
+      if (!ctx.asyncTasks) void task.catch(() => undefined);
+    }
+    // Native shrinking text quantizes the font strut as well as the glyphs.
+    // Percentage spacing uses the same 1.2em cell across compact and roomy
+    // paragraphs; mixed styles share it only with identical font bounds.
+    const nativeShrinkingBodyCell =
+      !options?.isVerticalText &&
+      !options?.isTableText &&
+      !hasExplicitMetricUnit &&
+      !options?.compactSingleLineSpacing &&
+      lnSpcReduction >= 0 &&
+      lnSpcReduction <= 0.2 &&
+      !merged.rtl &&
+      !suppressBullet &&
+      (!merged.bulletAutoNum || merged.bulletNone) &&
+      !paragraphFonts?.some((f) => ctx.usedEmbeddedFontFamilies?.has(f)) &&
+      paragraph.runs[paragraph.runs.length - 1]?.text !== '\n' &&
+      paragraph.runs.some((run) => !!run.text?.trim()) &&
+      fontScale > 0 &&
+      fontScale < 1 &&
+      effectiveFontSize * fontScale >= 1 &&
+      merged.lineHeightPercent !== undefined &&
+      merged.lineHeightPercent - lnSpcReduction >= 0.8 &&
+      merged.lineHeightPercent - lnSpcReduction <= 1.5 &&
+      paragraph.runs.every((run) => {
+        if (
+          run.math ||
+          run.properties?.child('sym').exists() ||
+          (run.text && /[^\t\n\r\u0020-\u024f\u2000-\u218f]/u.test(run.text))
+        )
+          return false;
+        if (run.text == null) return true;
+        const style = { ...defaultRunStyle };
+        if (options?.cellTextBold !== undefined) style.bold = options.cellTextBold;
+        if (options?.cellTextItalic !== undefined) style.italic = options.cellTextItalic;
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return (
+          style.fontSize === paragraphRunStyle.fontSize &&
+          !style.baseline &&
+          !paragraphRunStyle.baseline &&
+          JSON.stringify(style.fontFamilyStack ?? style.fontFamily) ===
+            JSON.stringify(paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily)
+        );
+      });
+
+    if (nativeShrinkingBodyCell && paragraphFonts) {
+      const task = Promise.resolve(paragraphFontsReady).then(() => {
+        if (ctx.signal?.aborted) return;
+        const c = document.createElement('canvas').getContext('2d');
+        if (!c) return;
+        const family = cssFontFamilyStack(paragraphFonts),
+          points = scaledGlyphFontSize(effectiveFontSize);
+        const font = `${paragraphRunStyle.italic ? 'italic' : 'normal'} ${paragraphRunStyle.bold ? 'bold' : 'normal'} ${points}pt ${family}`;
+        c.font = font;
+        const m = c.measureText('AgQp');
+        if (
+          !Number.isFinite(m.fontBoundingBoxAscent) ||
+          !Number.isFinite(m.fontBoundingBoxDescent) ||
+          m.fontBoundingBoxAscent <= 0 ||
+          m.fontBoundingBoxDescent < 0
+        )
+          return;
+        for (const run of nativePaintRuns) {
+          c.font = `${run.italic ? 'italic' : 'normal'} ${run.bold ? 'bold' : 'normal'} ${points}pt ${family}`;
+          const variant = c.measureText('AgQp');
+          if (
+            variant.fontBoundingBoxAscent !== m.fontBoundingBoxAscent ||
+            variant.fontBoundingBoxDescent !== m.fontBoundingBoxDescent
+          )
+            return;
+        }
+        const ratio = merged.lineHeightPercent! - lnSpcReduction,
+          base = ((points * 4) / 3) * 1.2,
+          line = base * ratio;
+        const target = ratio > 1 ? line * 0.75 : defaultParagraphBaseline(base, m) - (base - line);
+        const shift = target - measureCssLineBaseline(font, line, m);
+        paraDiv.style.fontSize = points + 'pt';
+        paraDiv.style.fontFamily = family;
+        paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
+        paraDiv.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
+        paraDiv.style.lineHeight = String(1.2 * ratio);
+        for (const run of nativePaintRuns) {
+          run.element.style.fontWeight = run.bold ? 'bold' : 'normal';
+          run.element.style.fontStyle = run.italic ? 'italic' : 'normal';
+          run.element.style.position = 'relative';
+          run.element.style.top = shift + 'px';
+        }
+        const marker = paraDiv.firstElementChild as HTMLElement | null;
+        if (marker && bulletPrefix) {
+          marker.style.fontWeight = 'normal';
+          marker.style.fontStyle = 'normal';
+          if (marker.querySelector('svg')) marker.style.top = shift + 'px';
+          else {
+            const markerFont = `normal normal ${marker.style.fontSize} ${marker.style.fontFamily || family}`;
+            c.font = markerFont;
+            const mm = c.measureText('AgQp');
+            if (
+              Number.isFinite(mm.fontBoundingBoxAscent) &&
+              Number.isFinite(mm.fontBoundingBoxDescent)
+            ) {
+              marker.style.lineHeight = line + 'px';
+              marker.style.top = target - measureCssLineBaseline(markerFont, line, mm) + 'px';
+            }
+          }
+        }
+      });
+      ctx.asyncTasks?.push(task);
+      if (!ctx.asyncTasks) void task.catch(() => undefined);
+    }
+    // Mixed-size percentage paragraphs must size each rendered line from its
+    // own runs, rather than retaining the first visible run's paragraph strut.
+    const mixedSizes = nativePaintRuns.map((r) => parseFloat(r.element.style.fontSize));
+    const nativeMixedLineCell =
+      fontScale === 1 &&
+      effectiveFontSize >= 1 &&
+      nativeLineRatio !== undefined &&
+      nativeLineRatio > 1 &&
+      nativeLineRatio <= 1.5 &&
+      !options?.isVerticalText &&
+      !options?.isTableText &&
+      !hasExplicitMetricUnit &&
+      !merged.rtl &&
+      paragraph.properties?.child('lnSpc').child('spcPct').exists() &&
+      (merged.bulletNone || (!merged.bulletChar && !merged.bulletAutoNum)) &&
+      !paragraphFonts?.some((f) => ctx.usedEmbeddedFontFamilies?.has(f)) &&
+      mixedSizes.length > 1 &&
+      Math.min(...mixedSizes) >= 1 &&
+      Math.max(...mixedSizes) > Math.min(...mixedSizes) &&
+      paragraph.runs.some((r) => !!r.text?.trim()) &&
+      paragraph.runs[paragraph.runs.length - 1]?.text !== '\n' &&
+      paragraph.runs.every((run) => {
+        if (
+          run.math ||
+          run.properties?.child('sym').exists() ||
+          (run.text && /[^\t\n\r\u0020-\u024f\u2000-\u218f]/u.test(run.text))
+        )
+          return false;
+        const style = { ...defaultRunStyle };
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return (
+          (style.fontSize === undefined || style.fontSize >= 1) &&
+          !style.baseline &&
+          !paragraphRunStyle.baseline &&
+          !style.highlightColor &&
+          JSON.stringify(style.fontFamilyStack ?? style.fontFamily) ===
+            JSON.stringify(paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily)
+        );
+      });
+    if (nativeMixedLineCell && paragraphFonts) {
+      const task = Promise.resolve(paragraphFontsReady).then(() => {
+        if (ctx.signal?.aborted) return;
+        normalizePercentageLineCells(
+          paraDiv,
+          nativePaintRuns,
+          cssFontFamilyStack(paragraphFonts),
+          nativeLineRatio,
+        );
+      });
+      ctx.asyncTasks?.push(task);
+      if (!ctx.asyncTasks) void task.catch(() => undefined);
+    }
+    // A blank paragraph owns a line even though it has no paint runs. Use its
+    // effective endParaRPr size rather than the visible paragraphs' first run.
+    const emptyLineRatio = (merged.lineHeightPercent ?? 1) - lnSpcReduction;
+    const shrinkingEmptyCell = fontScale > 0 && fontScale < 1 && effectiveFontSize * fontScale >= 1;
+    const nativeEmptyCell =
+      (fontScale === 1 || shrinkingEmptyCell) &&
+      effectiveFontSize >= 1 &&
+      !options?.isVerticalText &&
+      !options?.isTableText &&
+      !hasExplicitMetricUnit &&
+      !merged.rtl &&
+      !merged.lineHeightAbsolute &&
+      lnSpcReduction >= 0 &&
+      lnSpcReduction <= (shrinkingEmptyCell ? 0.2 : 0.1) &&
+      emptyLineRatio >= (shrinkingEmptyCell ? 0.8 : 0.9) &&
+      emptyLineRatio <= 1.5 &&
+      paragraph.runs.every((r) => !r.math && (r.text === undefined || r.text === '')) &&
+      !paragraphRunStyle.baseline &&
+      !paragraphRunStyle.highlightColor &&
+      !paragraphRunProperties?.child('sym').exists() &&
+      !paragraphFonts?.some((f) => ctx.usedEmbeddedFontFamilies?.has(f));
+    if (nativeEmptyCell && paragraphFonts) {
+      const task = Promise.resolve(paragraphFontsReady).then(() => {
+        if (ctx.signal?.aborted) return;
+        if (
+          ctx.fontLineHeightUnit?.(
+            paragraphFonts[0],
+            paragraphRunStyle.bold === true,
+            paragraphRunStyle.italic === true,
+          ) !== undefined
+        )
+          return;
+        paraDiv.style.fontFamily = cssFontFamilyStack(paragraphFonts);
+        paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
+        paraDiv.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
+        if (shrinkingEmptyCell)
+          paraDiv.style.fontSize = `${scaledGlyphFontSize(effectiveFontSize)}pt`;
+        paraDiv.style.lineHeight = String(1.2 * emptyLineRatio);
+      });
+      ctx.asyncTasks?.push(task);
+      if (!ctx.asyncTasks) void task.catch(() => undefined);
+    }
     container.appendChild(paraDiv);
     for (const candidate of terminalHangingCandidates) {
       scheduleTerminalHangingPunctuation(paraDiv, candidate.element, candidate.text, ctx);
     }
-    if (canResolveExplicitTabs && explicitTabMarkers.length > 0 && merged.tabStops) {
+    if (canResolveExplicitTabs && explicitTabMarkers.length > 0) {
       scheduleExplicitTabLayout(
         paraDiv,
         explicitTabMarkers,
-        merged.tabStops,
+        merged.tabStops ?? [],
         merged.defaultTabSize ?? 96,
         ctx,
         explicitTabAxis,

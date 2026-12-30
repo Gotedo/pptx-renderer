@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { legacyKerningFont, sfntTables } from '../../fixtures/legacyKerningFont';
+import { metricFont } from '../helpers/metricFont';
 import {
   type FontFaceConfig,
   useConfiguredFonts,
@@ -39,6 +41,93 @@ beforeEach(() => {
 });
 
 describe('ConfiguredFontLoader', () => {
+  it('reports synthesized bold only when the selected configured face lacks a bold weight', async () => {
+    installFontMocks();
+    const use = useConfiguredFonts([
+      { family: 'Light Face', source: metricFont(), descriptors: { weight: '400' } },
+      { family: 'Real Bold', source: 'local(Arial)', descriptors: { weight: '700' } },
+      { family: 'Variable Face', source: 'local(Arial)', descriptors: { weight: '100 900' } },
+      { family: 'Unknown Weight', source: 'local(Arial)', descriptors: { weight: '400' } },
+    ]);
+    await use.ready;
+    expect(use.faceMetrics('Light Face', true, false)?.syntheticBold).toBe(true);
+    expect(use.faceMetrics('Light Face', false, false)?.syntheticBold).toBe(false);
+    expect(use.faceMetrics('Real Bold', true, false)?.syntheticBold).toBe(false);
+    expect(use.faceMetrics('Variable Face', true, false)?.syntheticBold).toBe(false);
+    expect(use.faceMetrics('Unknown Weight', true, false)?.syntheticBold).toBeUndefined();
+    expect(use.faceMetrics('Unconfigured Face', true, false)).toBeUndefined();
+    use.dispose();
+    expect(use.faceMetrics('Light Face', true, false)).toBeUndefined();
+  });
+
+  it('retains original byte-font decoration metrics by selected weight and style', async () => {
+    installFontMocks();
+    const source = metricFont({ underline: { position: -100, thickness: 50 } });
+    const use = useConfiguredFonts([
+      { family: 'Own Metrics', source, descriptors: { weight: '400' } },
+      {
+        family: 'Own Metrics',
+        source: metricFont({ underline: { position: -120, thickness: 90 } }),
+        descriptors: { weight: '700', style: 'italic' },
+      },
+      { family: 'URL Face', source: 'url(/font.ttf)' },
+    ]);
+    await use.ready;
+    expect(use.faceMetrics(' "own metrics" ', false, false)?.underline).toEqual({
+      unitsPerEm: 1000,
+      position: -100,
+      thickness: 50,
+    });
+    expect(use.faceMetrics('Own Metrics', true, true)?.underline?.thickness).toBe(90);
+    expect(use.faceMetrics('URL Face', false, false)?.underline).toBeUndefined();
+    const unrelated = useConfiguredFonts([{ family: 'Own Metrics', source: 'local(Arial)' }]);
+    await unrelated.ready;
+    expect(unrelated.faceMetrics('Own Metrics', false, false)?.underline).toBeUndefined();
+    use.dispose();
+    unrelated.dispose();
+  });
+
+  it('removes failed metrics and preserves metrics only for live shared registrations', async () => {
+    installFontMocks();
+    const config = [
+      {
+        family: 'Own Metrics',
+        source: metricFont({ underline: { position: -100, thickness: 50 } }),
+      },
+    ];
+    const a = useConfiguredFonts(config),
+      b = useConfiguredFonts(config);
+    await a.ready;
+    a.dispose();
+    expect(a.faceMetrics('Own Metrics', true, false)).toBeUndefined();
+    expect(b.faceMetrics('Own Metrics', true, false)?.syntheticBold).toBe(true);
+    b.dispose();
+    installFontMocks(async () => {
+      throw Error('unavailable');
+    });
+    const failed = useConfiguredFonts(config);
+    await failed.ready;
+    expect(failed.faceMetrics('Own Metrics', true, false)).toBeUndefined();
+    failed.dispose();
+  });
+  it.each(['view', 'buffer'])(
+    'passes compatible kerning to FontFace for %s inputs',
+    async (kind) => {
+      const fonts = installFontMocks();
+      const bytes = legacyKerningFont();
+      const use = useConfiguredFonts([
+        { family: 'Own fixture', source: kind === 'view' ? bytes : (bytes.buffer as ArrayBuffer) },
+      ]);
+      await use.ready;
+      const source = fonts.add.mock.calls[0][0].source as Uint8Array;
+      const gpos = sfntTables(source).get('GPOS')!;
+      const v = new DataView(gpos.buffer);
+      expect(v.getUint16(v.getUint16(6))).toBe(1);
+      use.dispose();
+      expect(fonts.delete).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps the fallback unit when the runtime ignores metric descriptors', () => {
     installFontMocks(undefined, false);
     const use = useConfiguredFonts([

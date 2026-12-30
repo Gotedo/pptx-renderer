@@ -13,8 +13,11 @@ Usage:
 import asyncio
 import io
 import json
+import logging
 import os
 import sys
+import shutil
+from zipfile import ZipFile
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -51,6 +54,11 @@ ORACLE_CASES_DIR = E2E_DIR / "oracle" / "cases-full"
 sys.path.insert(0, str(E2E_DIR))
 
 import testdata_paths as tdp  # noqa: E402
+from evaluation_progress import EvaluationProgressStore  # noqa: E402
+from comparison_cache import ComparisonCache, algorithm_version, digest_json  # noqa: E402
+from review_preparation import (  # noqa: E402
+    ReviewPreparer, file_state, renderer_files, renderer_identity, host_font_files, selected_review_files,
+)
 from extract_ground_truth import extract_ground_truth  # noqa: E402
 from oracle.chart_metrics import (  # noqa: E402
     compute_cartesian_chart_metrics,
@@ -210,6 +218,11 @@ def _cartesian_chart_evidence(
 # ---------------------------------------------------------------------------
 
 _eval_cache: dict[str, dict] = {}
+_eval_progress = EvaluationProgressStore()
+_evaluation_lock = asyncio.Lock()
+_running_evaluations: dict[str, dict] = {}
+_watched_review_cases: set[tuple[str, str | None]] = set()
+_review_preparer = None
 MANUAL_REVIEW_ALLOWED_VERDICTS = {"supported", "unsupported", "unsure"}
 
 
@@ -249,8 +262,12 @@ def _validate_case_stem(test_file: str) -> str:
     return stem
 
 
-def _configured_font_profile_ref() -> str | None:
-    value = os.getenv("PPTX_E2E_FONT_PROFILE", "").strip()
+def _validate_font_profile_ref(value) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Font profile must be a local testdata-relative JSON path")
+    value = value.strip()
     if not value:
         return None
     allowed_chars = frozenset(
@@ -266,6 +283,33 @@ def _configured_font_profile_ref() -> str | None:
     ):
         raise ValueError("PPTX_E2E_FONT_PROFILE must be a local testdata-relative JSON path")
     return value
+
+
+def _configured_font_profile_ref() -> str | None:
+    return _validate_font_profile_ref(os.getenv("PPTX_E2E_FONT_PROFILE", ""))
+
+
+def _case_font_profile_ref(test_file: str, source: str | None) -> str | None:
+    test_file = _validate_case_stem(test_file)
+    if configured := _configured_font_profile_ref():
+        return configured
+    config_path = _safe_child_path(
+        TESTDATA_DIR, f"{_testdata_subdir(source)}/{test_file}/render-config.json"
+    )
+    if not config_path.exists():
+        return None
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    if not isinstance(config, dict) or config.get("version") != 1:
+        raise ValueError("Case render configuration requires version=1")
+    return _validate_font_profile_ref(config.get("fontProfile"))
+
+
+@app.get("/api/render-profile/{test_file}")
+def render_profile(test_file: str, source: str | None = Query(None)):
+    try:
+        return {"fontProfile": _case_font_profile_ref(test_file, source)}
+    except ValueError as exc:
+        raise HTTPException(400, f"Invalid case render configuration: {exc}") from exc
 
 
 def _load_manual_review_store() -> dict:
@@ -383,6 +427,9 @@ def _capture_profile() -> dict[str, float | int]:
     }
 
 
+_FONT_PROFILE_UNSET = object()
+
+
 async def screenshot_slide(
     browser,
     test_file: str,
@@ -390,6 +437,7 @@ async def screenshot_slide(
     source: str | None = None,
     *,
     device_scale_factor: float = 1.0,
+    font_profile_ref=_FONT_PROFILE_UNSET,
 ) -> np.ndarray:
     test_file = _validate_case_stem(test_file)
     for attempt in range(2):
@@ -400,7 +448,7 @@ async def screenshot_slide(
         page = await ctx.new_page()
         page.set_default_timeout(PAGE_TIMEOUT_MS)
         try:
-            url = _render_slide_url(test_file, slide_idx, source)
+            url = _render_slide_url(test_file, slide_idx, source, font_profile_ref=font_profile_ref)
             await page.goto(url)
             await page.wait_for_function(
                 "() => window.__renderDone === true || window.__renderError !== undefined",
@@ -481,14 +529,22 @@ def _testdata_subdir(source: str | None) -> str:
     return "windows-cases" if source == "windows" else "cases"
 
 
-def _render_slide_url(test_file: str, slide_idx: int, source: str | None) -> str:
+def _render_slide_url(test_file: str, slide_idx: int, source: str | None, *, font_profile_ref=_FONT_PROFILE_UNSET) -> str:
     subdir = _testdata_subdir(source)
     url = (
         f"{VITE_SERVER_URL}/test/pages/render-slide.html?"
         f"file=testdata/{subdir}/{test_file}/source.pptx&slide={slide_idx}"
     )
-    if profile_ref := _configured_font_profile_ref():
+    pinned = font_profile_ref is not _FONT_PROFILE_UNSET
+    profile_ref = (
+        _validate_font_profile_ref(font_profile_ref)
+        if pinned else _case_font_profile_ref(test_file, source)
+    )
+    if profile_ref:
         url += f"&fontProfile={quote(profile_ref, safe='')}"
+    elif pinned:
+        # An explicit empty value pins host fonts if the case config changes mid-run.
+        url += "&fontProfile="
     return url
 
 
@@ -584,9 +640,138 @@ async def vite_proxy_middleware(request, call_next):
 # API: Evaluation
 # ---------------------------------------------------------------------------
 
-@app.post("/api/evaluate/{test_file}")
-async def evaluate_file(test_file: str, source: str | None = Query(None)):
+def _comparison_cache() -> ComparisonCache:
+    return ComparisonCache(REPORTS_DIR / "comparison-cache")
+
+
+def _publish_legacy_artifacts(test_file: str, source: str | None, slide_idx: int, comparison: dict):
+    """Keep the established report filenames available to offline review scripts."""
+    import hashlib
+    prefix = _report_prefix(test_file, source)
+    for kind, suffix in (("reference", "pdf"), ("candidate", "html"), ("diff", "diff")):
+        target = REPORTS_DIR / f"{prefix}_slide{slide_idx}_{suffix}.png"
+        if target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() == comparison["pngHashes"][kind]:
+            continue
+        original = REPORTS_DIR / "comparison-cache/pairs" / comparison["version"] / f"{kind}.png"
+        shutil.copyfile(original, target)
+
+
+def _comparison_namespace(test_file: str, source: str | None, slide_idx: int) -> dict:
+    return {"case": test_file, "source": "windows" if source == "windows" else "default", "slide": slide_idx}
+
+
+def _review_watch_signature(test_file: str, source: str | None) -> str:
+    folder = tdp.source_pptx(test_file, source).parent
+    paths = [folder / "source.pptx", folder / "ground-truth.pdf", folder / "render-config.json"]
+    paths.extend((folder / "slides").glob("*.png"))
+    paths.extend(renderer_files(PROJECT_ROOT))
+    paths.extend(host_font_files())
+    paths.extend([Path(__file__), E2E_DIR / "comparison_cache.py", E2E_DIR / "oracle/metrics.py"])
+    if ref := _case_font_profile_ref(test_file, source):
+        profile = _safe_child_path(TESTDATA_DIR, ref)
+        paths.append(profile)
+        for face in json.loads(profile.read_text())["fontFaces"]:
+            # Match provenance: licensed local font symlinks are permitted.
+            paths.append(TESTDATA_DIR / face["path"])
+    return file_state(paths)
+
+
+def _can_cache_render(pptx_path: Path) -> bool:
+    # Network-linked content has no local version to watch. Still cache its exact
+    # raster comparisons, but take fresh captures for every evaluation.
+    from xml.etree import ElementTree
+    try:
+        with ZipFile(pptx_path) as package:
+            for name in package.namelist():
+                if name.endswith('.rels'):
+                    for rel in ElementTree.fromstring(package.read(name)):
+                        if rel.get('TargetMode', '').lower() == 'external' and not rel.get('Type', '').endswith('/hyperlink'):
+                            return False
+    except Exception:
+        return False
+    return True
+
+
+async def _discover_review_cases():
+    selected = selected_review_files(os.getenv("PPTX_E2E_PREWARM_FILES"))
+    cases = {key for key in _watched_review_cases if selected is None or key[0] in selected}
+    for source in (None, "windows"):
+        for name in tdp.list_cases(source):
+            if selected is not None and name not in selected:
+                continue
+            # Do not launch thousands of generated oracle cases in the background.
+            if (selected is not None or "oracle-" not in name) and (tdp.has_png_ground_truth(name, source) or tdp.ground_truth_pdf(name, source).exists()):
+                cases.add((name, source))
+    return cases
+
+
+async def _prepare_review_case(key):
+    async with httpx.AsyncClient(timeout=3) as client:
+        response = await client.get(f"{VITE_SERVER_URL}/test/pages/render-slide.html")
+        response.raise_for_status()
+    return await evaluate_file(key[0], key[1])
+
+
+async def _review_case_version(key):
+    return await asyncio.to_thread(_review_watch_signature, key[0], key[1])
+
+
+@app.on_event("startup")
+async def start_review_preparation():
+    global _review_preparer
+    if os.getenv("PPTX_E2E_PREWARM", "1").strip() == "0":
+        return
+    selected = selected_review_files(os.getenv("PPTX_E2E_PREWARM_FILES"))
+    logging.getLogger("uvicorn.error").info(
+        "Background SSIM scope: %s",
+        ', '.join(sorted(selected)) if selected is not None else 'all representative documents and explicitly watched oracle cases',
+    )
+    _review_preparer = ReviewPreparer(_discover_review_cases, _review_case_version, _prepare_review_case)
+    _review_preparer.start()
+
+
+@app.get("/api/review-readiness/{test_file}")
+async def review_readiness(test_file: str, source: str | None = Query(None)):
     test_file = _validate_case_stem(test_file)
+    key = (test_file, "windows" if source == "windows" else None)
+    selected = selected_review_files(os.getenv("PPTX_E2E_PREWARM_FILES"))
+    if _review_preparer is None or selected is not None and test_file not in selected:
+        return {"status": "manual", "backgroundEnabled": False}
+    _watched_review_cases.add(key)
+    state = _review_preparer.states.get(key) if _review_preparer else None
+    current = await _review_case_version(key) if state else None
+    return {"status": "ready" if state and state["complete"] == current else "preparing",
+            "backgroundEnabled": _review_preparer is not None}
+
+
+@app.post("/api/evaluate/{test_file}")
+async def evaluate_file(test_file: str, source: str | None = Query(None), evaluation_id: str | None = None, prepared_only: bool = False):
+    test_file = _validate_case_stem(test_file)
+    if evaluation_id is not None:
+        _validate_evaluation_id(evaluation_id)
+    _watched_review_cases.add((test_file, "windows" if source == "windows" else None))
+    if prepared_only:
+        return await _evaluate_file(test_file, source, None, prepared_only=True)
+    key = _cache_key(test_file, source)
+    running = _running_evaluations.get(key)
+    attached = running is not None and evaluation_id is not None
+    if attached:
+        try:
+            _eval_progress.begin(key, evaluation_id, running["slideCount"], running["provenance"], running["perSlide"])
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    async with _evaluation_lock:
+        try:
+            return await _evaluate_file(test_file, source, evaluation_id, progress_attached=attached)
+        finally:
+            _running_evaluations.pop(key, None)
+
+
+async def _evaluate_file(test_file: str, source: str | None, evaluation_id: str | None, *, progress_attached=False, prepared_only=False):
+    test_file = _validate_case_stem(test_file)
+    if evaluation_id is not None:
+        _validate_evaluation_id(evaluation_id)
+    font_profile_ref = _case_font_profile_ref(test_file, source)
     pptx_path = tdp.source_pptx(test_file, source)
     pdf_path = tdp.ground_truth_pdf(test_file, source)
 
@@ -635,8 +820,36 @@ async def evaluate_file(test_file: str, source: str | None = Query(None)):
         browser_name=browser_channel or "chromium",
         browser_version=browser.version,
         capture_profile=_capture_profile(),
-        font_profile_ref=_configured_font_profile_ref(),
+        font_profile_ref=font_profile_ref,
     )
+    watch_signature = await asyncio.to_thread(_review_watch_signature, test_file, source)
+    identity = await asyncio.to_thread(renderer_identity, PROJECT_ROOT)
+    provenance.setdefault("renderer", {})["content"] = identity
+    implementation = [Path(__file__), E2E_DIR / "test_visual.py", E2E_DIR / "comparison_cache.py", *sorted((E2E_DIR / "oracle").glob("*.py"))]
+    import hashlib
+    provenance.setdefault("runtime", {})["evaluationImplementationSha256"] = digest_json([
+        [str(path.relative_to(E2E_DIR)), hashlib.sha256(path.read_bytes()).hexdigest()] for path in implementation
+    ])
+    version = digest_json({"provenance": provenance, "algorithm": algorithm_version(), "vite": VITE_SERVER_URL})
+    can_cache_render = await asyncio.to_thread(_can_cache_render, pptx_path)
+    cache = _comparison_cache()
+    cached = await asyncio.to_thread(cache.load_evaluation, version) if can_cache_render else None
+    if cached is not None and watch_signature == await asyncio.to_thread(_review_watch_signature, test_file, source):
+        cached["cache"] = {**cached["cache"], "hit": True}
+        for row in cached["perSlide"]:
+            if row.get("diffVersion"):
+                row["comparisonCacheHit"] = True
+        if evaluation_id is not None:
+            if not progress_attached:
+                try:
+                    _eval_progress.begin(_cache_key(test_file, source), evaluation_id, len(slide_to_pdf), cached["provenance"], [])
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+            _eval_progress.finish(_cache_key(test_file, source), evaluation_id, cached)
+        _eval_cache[_cache_key(test_file, source)] = cached
+        return cached
+    if prepared_only:
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
     try:
         cartesian_chart_profiles = await asyncio.to_thread(
             extract_cartesian_chart_profiles,
@@ -646,6 +859,13 @@ async def evaluate_file(test_file: str, source: str | None = Query(None)):
         cartesian_chart_profiles = {}
 
     per_slide = []
+    _running_evaluations[_cache_key(test_file, source)] = {"slideCount": len(slide_to_pdf), "provenance": provenance, "perSlide": per_slide}
+    if evaluation_id is not None:
+        try:
+            _eval_progress.begin(_cache_key(test_file, source), evaluation_id,
+                                 len(slide_to_pdf), provenance, per_slide, replace_existing=progress_attached)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
     ssim_scores = []
     mae_scores = []
     fg_iou_scores = []
@@ -666,6 +886,8 @@ async def evaluate_file(test_file: str, source: str | None = Query(None)):
         if pdf_page_idx >= num_pages:
             break
 
+        if watch_signature != await asyncio.to_thread(_review_watch_signature, test_file, source):
+            raise HTTPException(409, "Review inputs changed during preparation; the newest version will be prepared automatically")
         try:
             # Prefer PNG ground truth (direct PowerPoint export, no PDF intermediate)
             png_gt_path = tdp.slide_png(test_file, slide_idx + 1, source)
@@ -682,9 +904,14 @@ async def evaluate_file(test_file: str, source: str | None = Query(None)):
                 slide_idx,
                 source,
                 device_scale_factor=capture_device_scale_factor,
+                font_profile_ref=font_profile_ref,
             )
-            visual = compute_visual_metrics(gt_img, html_img)
-            fg = compute_foreground_shape_metrics(gt_img, html_img)
+            comparison = await asyncio.to_thread(
+                cache.compare, _comparison_namespace(test_file, source, slide_idx), gt_img, html_img,
+                lambda reference, candidate: (compute_visual_metrics(reference, candidate), compute_foreground_shape_metrics(reference, candidate)),
+            )
+            visual, fg = comparison["visual"], comparison["foreground"]
+            await asyncio.to_thread(_publish_legacy_artifacts, test_file, source, slide_idx, comparison)
             cartesian_profile = cartesian_chart_profiles.get(slide_idx)
 
             score = float(visual["ssim"])
@@ -694,17 +921,11 @@ async def evaluate_file(test_file: str, source: str | None = Query(None)):
             fg_iou_tolerant = float(fg["fg_iou_tolerant"])
             chamfer = float(fg["chamfer_score"])
 
-            # Save diff heatmap
-            diff_img = make_diff_heatmap(gt_img, html_img)
-            prefix = _report_prefix(test_file, source)
-            diff_path = REPORTS_DIR / f"{prefix}_slide{slide_idx}_diff.png"
-            _save_image(diff_img, diff_path)
-
-            # Save screenshots for serving via API
-            html_path = REPORTS_DIR / f"{prefix}_slide{slide_idx}_html.png"
-            pdf_img_path = REPORTS_DIR / f"{prefix}_slide{slide_idx}_pdf.png"
-            _save_image(html_img, html_path)
-            _save_image(gt_img, pdf_img_path)
+            # Immutable pair artifacts keep prior versions available to open reviewers.
+            namespace = _comparison_namespace(test_file, source, slide_idx)
+            diff_version = comparison["version"]
+            pdf_img_path = cache.image_path(diff_version, namespace, "reference")
+            html_path = cache.image_path(diff_version, namespace, "candidate")
             render_artifacts = _render_artifacts(pdf_img_path, html_path)
 
             oracle_mismatch = None
@@ -742,6 +963,11 @@ async def evaluate_file(test_file: str, source: str | None = Query(None)):
                     "hidden": False,
                     "captureDeviceScaleFactor": capture_device_scale_factor,
                     "renderArtifacts": render_artifacts,
+                    "groundTruthKind": "png" if using_png_ground_truth else "pdf",
+                    "referenceSize": {"width": int(gt_img.shape[1]), "height": int(gt_img.shape[0])},
+                    "captureSize": {"width": int(html_img.shape[1]), "height": int(html_img.shape[0])},
+                    "diffVersion": diff_version,
+                    "comparisonCacheHit": comparison["hit"],
                     "oracleMismatch": oracle_mismatch,
                     "excludedFromAverage": True,
                 }
@@ -775,6 +1001,11 @@ async def evaluate_file(test_file: str, source: str | None = Query(None)):
                 "hidden": False,
                 "captureDeviceScaleFactor": capture_device_scale_factor,
                 "renderArtifacts": render_artifacts,
+                "groundTruthKind": "png" if using_png_ground_truth else "pdf",
+                "referenceSize": {"width": int(gt_img.shape[1]), "height": int(gt_img.shape[0])},
+                "captureSize": {"width": int(html_img.shape[1]), "height": int(html_img.shape[0])},
+                "diffVersion": diff_version,
+                "comparisonCacheHit": comparison["hit"],
             }
             if cartesian_profile is not None:
                 slide_result["cartesianChart"] = _cartesian_chart_evidence(
@@ -879,8 +1110,31 @@ async def evaluate_file(test_file: str, source: str | None = Query(None)):
         "provenance": provenance,
         "perSlide": per_slide,
     }
+    if watch_signature != await asyncio.to_thread(_review_watch_signature, test_file, source):
+        raise HTTPException(409, "Review inputs changed during preparation; retry the current version")
+    result["cache"] = {"version": version, "hit": False, "preparedAt": _utc_now_iso(), "renderReusable": can_cache_render}
+    if not evaluation_errors and can_cache_render:
+        await asyncio.to_thread(cache.save_evaluation, version, result)
     _eval_cache[_cache_key(test_file, source)] = result
+    if evaluation_id is not None:
+        _eval_progress.finish(_cache_key(test_file, source), evaluation_id, result)
     return result
+
+
+def _validate_evaluation_id(value: str) -> str:
+    if not value or len(value) > 64 or not all(c.isascii() and (c.isalnum() or c in "-_") for c in value):
+        raise HTTPException(400, "Invalid evaluation ID")
+    return value
+
+
+@app.get("/api/evaluation-progress/{test_file}")
+def evaluation_progress(test_file: str, evaluation_id: str, source: str | None = None):
+    test_file = _validate_case_stem(test_file)
+    evaluation_id = _validate_evaluation_id(evaluation_id)
+    snapshot = _eval_progress.snapshot(_cache_key(test_file, source), evaluation_id)
+    if snapshot is None:
+        raise HTTPException(404, "Evaluation has not started or its progress expired")
+    return snapshot
 
 
 @app.post("/api/evaluate-all")
@@ -901,8 +1155,13 @@ async def evaluate_all(source: str | None = Query(None)):
 # ---------------------------------------------------------------------------
 
 @app.get("/api/screenshot/html/{test_file}/{slide_idx}")
-async def screenshot_html(test_file: str, slide_idx: int, source: str | None = Query(None)):
+async def screenshot_html(test_file: str, slide_idx: int, source: str | None = Query(None), v: str | None = None):
     test_file = _validate_case_stem(test_file)
+    if v is not None:
+        path = await asyncio.to_thread(_comparison_cache().image_path, v, _comparison_namespace(test_file, source, slide_idx), "candidate")
+        if path is None:
+            raise HTTPException(404, "Comparison image version is missing")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=31536000, immutable"})
     prefix = _report_prefix(test_file, source)
     path = REPORTS_DIR / f"{prefix}_slide{slide_idx}_html.png"
     if not path.exists():
@@ -917,8 +1176,13 @@ async def screenshot_html(test_file: str, slide_idx: int, source: str | None = Q
 
 
 @app.get("/api/screenshot/pdf/{test_file}/{slide_idx}")
-async def screenshot_pdf(test_file: str, slide_idx: int, source: str | None = Query(None)):
+async def screenshot_pdf(test_file: str, slide_idx: int, source: str | None = Query(None), v: str | None = None):
     test_file = _validate_case_stem(test_file)
+    if v is not None:
+        path = await asyncio.to_thread(_comparison_cache().image_path, v, _comparison_namespace(test_file, source, slide_idx), "reference")
+        if path is None:
+            raise HTTPException(404, "Comparison image version is missing")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=31536000, immutable"})
     prefix = _report_prefix(test_file, source)
     path = REPORTS_DIR / f"{prefix}_slide{slide_idx}_pdf.png"
     if not path.exists():
@@ -941,8 +1205,19 @@ async def screenshot_pdf(test_file: str, slide_idx: int, source: str | None = Qu
 
 
 @app.get("/api/diff/{test_file}/{slide_idx}")
-async def diff_image(test_file: str, slide_idx: int, source: str | None = Query(None)):
+async def diff_image(test_file: str, slide_idx: int, source: str | None = Query(None), v: str | None = None):
     test_file = _validate_case_stem(test_file)
+    if v is not None:
+        path = await asyncio.to_thread(_comparison_cache().image_path, v, _comparison_namespace(test_file, source, slide_idx))
+        if path is None:
+            raise HTTPException(404, "Comparison version is missing; run evaluation to prepare it")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=31536000, immutable"})
+    latest = _eval_cache.get(_cache_key(test_file, source), {})
+    row = next((r for r in latest.get("perSlide", []) if r["slideIdx"] == slide_idx), None)
+    if row and row.get("diffVersion"):
+        path = await asyncio.to_thread(_comparison_cache().image_path, row["diffVersion"], _comparison_namespace(test_file, source, slide_idx))
+        if path is not None:
+            return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-cache"})
     prefix = _report_prefix(test_file, source)
     path = REPORTS_DIR / f"{prefix}_slide{slide_idx}_diff.png"
     if not path.exists():
@@ -1076,6 +1351,10 @@ async def serve_testdata(file_path: str):
 
 @app.on_event("shutdown")
 async def shutdown():
+    global _review_preparer
+    if _review_preparer is not None:
+        await _review_preparer.stop()
+        _review_preparer = None
     await close_browser()
     global _http_client
     if _http_client:

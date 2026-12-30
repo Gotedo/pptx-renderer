@@ -13,7 +13,9 @@ import {
 import { isExternalTargetMode, RelEntry } from '../parser/RelParser';
 import { resolveColor, resolveFill, resolveLineStyle } from './StyleResolver';
 import { hexToRgb } from '../utils/color';
+import { resolveBlipOpacity } from '../utils/blipOpacity';
 import { parseEmfContent } from '../utils/emfParser';
+import { renderVectorEmfSvg } from '../utils/vectorEmfRenderer';
 import { renderPdfToImage } from '../utils/pdfRenderer';
 import { emuToPx } from '../parser/units';
 import { SafeXmlNode } from '../parser/XmlParser';
@@ -919,35 +921,6 @@ function applyPictureHyperlink(wrapper: HTMLElement, node: PicNodeData, ctx: Ren
 }
 
 /**
- * Resolve overall image opacity from OOXML blip alpha modifiers.
- *
- * Supported today:
- * - alphaModFix amt="N"
- * - alphaMod val="N"
- * - alphaOff val="N"
- */
-function resolveBlipOpacity(blip: SafeXmlNode): number {
-  let alpha = 1;
-
-  const alphaModFix = blip.child('alphaModFix');
-  if (alphaModFix.exists()) {
-    alpha *= (alphaModFix.numAttr('amt') ?? 100000) / 100000;
-  }
-
-  const alphaMod = blip.child('alphaMod');
-  if (alphaMod.exists()) {
-    alpha *= (alphaMod.numAttr('val') ?? 100000) / 100000;
-  }
-
-  const alphaOff = blip.child('alphaOff');
-  if (alphaOff.exists()) {
-    alpha += (alphaOff.numAttr('val') ?? 0) / 100000;
-  }
-
-  return Math.max(0, Math.min(1, alpha));
-}
-
-/**
  * Render a video element inside the wrapper.
  */
 function renderVideo(node: PicNodeData, ctx: RenderContext, wrapper: HTMLElement): void {
@@ -1110,11 +1083,84 @@ function renderEmf(
       // Render nothing — transparent placeholder
       break;
     case 'unsupported':
-      // Vector-only EMF cannot be faithfully rendered in the browser. A visible
-      // placeholder is worse than transparent fallback because it pollutes the
-      // slide with artifacts that are not present in PowerPoint/PDF exports.
-      break;
+      return renderEmfVector(data, node, ctx, wrapper, mediaPath);
   }
+}
+
+const fontResourceIds = new WeakMap<object, number>();
+let nextFontResourceId = 0;
+function fontResourceId(resource: object | undefined): number {
+  if (!resource) return 0;
+  let id = fontResourceIds.get(resource);
+  if (id === undefined) {
+    id = ++nextFontResourceId;
+    fontResourceIds.set(resource, id);
+  }
+  return id;
+}
+
+function renderEmfVector(
+  data: Uint8Array,
+  node: PicNodeData,
+  ctx: RenderContext,
+  wrapper: HTMLElement,
+  mediaPath: string,
+): void | Promise<void> {
+  const blipFill = node.source.child('blipFill');
+  const fillRect = blipFill.child('stretch').child('fillRect');
+  const fillRectBox = fillRect.exists() ? getFillRectBox(fillRect) : undefined;
+  const visibleW = 1 - (node.crop?.left ?? 0) - (node.crop?.right ?? 0);
+  const visibleH = 1 - (node.crop?.top ?? 0) - (node.crop?.bottom ?? 0);
+  const rasterSize =
+    ctx.metafileTextMetrics === 'powerpoint-mac' &&
+    !blipFill.child('tile').exists() &&
+    visibleW > 0.001 &&
+    visibleH > 0.001
+      ? {
+          width: (node.size.w * ((fillRectBox?.width ?? 100) / 100)) / visibleW,
+          height: (node.size.h * ((fillRectBox?.height ?? 100) / 100)) / visibleH,
+        }
+      : undefined;
+  const key = `${mediaPath}:emf-vector:${ctx.metafileTextMetrics ?? 'office'}${rasterSize ? ':' + JSON.stringify(rasterSize) : ''}:${fontResourceId(ctx.fontFaces)}:${fontResourceId(ctx.presentation.embeddedFonts)}:${fontResourceId(ctx.embeddedFontLimits)}`;
+  const cached = ctx.mediaUrlCache.get(key);
+  if (cached) {
+    renderImageUrl(node, ctx, wrapper, cached);
+    return;
+  }
+  const task = (async () => {
+    await ctx.configuredFontsReady;
+    if (ctx.signal?.aborted) return;
+    const svg = await renderVectorEmfSvg(data, {
+      fontFaces: ctx.fontFaces,
+      embeddedFonts: ctx.presentation.embeddedFonts,
+      embeddedFontLimits: ctx.embeddedFontLimits,
+      textMetrics: ctx.metafileTextMetrics,
+      rasterSize,
+      signal: ctx.signal,
+    });
+    if (!svg || ctx.signal?.aborted) return;
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    let published = false;
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (ctx.signal?.aborted) return;
+      const existing = ctx.mediaUrlCache.get(key);
+      if (existing) renderImageUrl(node, ctx, wrapper, existing);
+      else {
+        ctx.mediaUrlCache.set(key, url);
+        published = true;
+        renderImageUrl(node, ctx, wrapper, url);
+      }
+    } finally {
+      if (!published) URL.revokeObjectURL(url);
+    }
+  })().catch(() => {
+    // Malformed or unsupported metafiles keep the existing transparent fallback.
+  });
+  ctx.asyncTasks?.push(task);
+  return task;
 }
 
 /**

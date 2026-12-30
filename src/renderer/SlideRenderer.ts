@@ -53,6 +53,8 @@ export interface SlideRendererOptions {
   embeddedFontLimits?: EmbeddedFontLimits;
   /** Host-provided faces for fonts referenced by the PPTX but not embedded in it. */
   fontFaces?: readonly FontFaceConfig[];
+  /** Vector EMF text cells: Office placement (default), or original Windows GDI metrics. */
+  metafileTextMetrics?: 'office' | 'gdi' | 'powerpoint-mac';
 }
 
 /**
@@ -245,7 +247,12 @@ export function renderSlide(
   );
   ctx.asyncTasks = asyncTasks;
   ctx.fontLineHeightUnit = configuredFontUse.lineHeightUnit;
+  ctx.fontFaceMetrics = configuredFontUse.faceMetrics;
+  ctx.fontAdvanceFont = configuredFontUse.advanceFont;
   ctx.configuredFontsReady = configuredFontUse.ready;
+  ctx.fontFaces = options?.fontFaces;
+  ctx.metafileTextMetrics = options?.metafileTextMetrics;
+  ctx.embeddedFontLimits = options?.embeddedFontLimits;
   ctx.externalMedia = options?.externalMedia ?? 'allow';
   if (options?.onNavigate) {
     ctx.onNavigate = options.onNavigate;

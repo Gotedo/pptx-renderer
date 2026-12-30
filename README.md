@@ -106,9 +106,20 @@ const viewer = await PptxViewer.open(buffer, container, {
 
 ### Optional PDF.js Fallback for SmartArt/EMF Preview Images
 
-PowerPoint often stores SmartArt or pasted vector artwork as EMF fallback images. This
-library does **not** implement a full EMF/WMF vector renderer. It can render the common
-Office fallback cases where an EMF contains an embedded PDF preview or bitmap preview.
+PowerPoint often stores SmartArt or pasted vector artwork as EMF fallback images.
+Embedded PDF and bitmap previews retain priority. Vector-only EMF pictures also render
+through an asynchronously loaded decoder, including GDI paths and positioned text.
+This remains partial EMF support rather than full EMF/WMF or universal native parity.
+
+Vector text reuses presentation-embedded fonts and explicit binary/URL `fontFaces`
+resources. Local-only font sources retain browser font fallback. Office font-cell
+placement is the default; `metafileTextMetrics: 'gdi'` selects original Windows GDI
+placement. `metafileTextMetrics: 'powerpoint-mac'` additionally reproduces the observed
+Mac bounds scaling, current-position offsets and natural glyph spacing for horizontal
+Unicode EMF text, with rectangular clip coverage at the picture's layout size.
+Text and clipping rectangles remain authored; unverified rotated/vertical-advance calls retain their
+existing playback. Source cropping, picture transforms and lazy media use the same
+image path.
 
 For EMF files with embedded PDF previews, install `pdfjs-dist` and pass explicit asset
 URLs. This keeps PDF.js optional and avoids forcing every consumer bundle to include it.
@@ -222,26 +233,27 @@ const viewer = await PptxViewer.open(buffer, container, {
 
 #### `new PptxViewer(container, options?)`
 
-| Option               | Type                        | Default       | Description                                                                                                       |
-| -------------------- | --------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `width`              | `number`                    | --            | Container width hint (omit for auto-detect)                                                                       |
-| `fitMode`            | `'contain' \| 'none'`       | `'contain'`   | Responsive fit or fixed size                                                                                      |
-| `zoomPercent`        | `number`                    | `100`         | Zoom level (10–400)                                                                                               |
-| `scrollContainer`    | `HTMLElement`               | --            | Scroll container for IntersectionObserver root                                                                    |
-| `zipLimits`          | `ZipParseLimits`            | --            | Security limits for ZIP parsing (used by `.open()`). Use `RECOMMENDED_ZIP_LIMITS` for untrusted input.            |
-| `externalMedia`      | `'allow' \| 'block'`        | `'allow'`     | Allow or block external media relationships; embedded media remains available. Also applies to thumbnails.        |
-| `lazyMedia`          | `boolean`                   | `false`       | Decode embedded media on demand instead of during ZIP parsing. Best for large decks with windowed list rendering. |
-| `lazySlides`         | `boolean`                   | `false`       | Parse slide shape/table/chart nodes on demand. Best for large decks with windowed list rendering.                 |
-| `pdfjs`              | `PdfjsConfig`               | --            | Optional PDF.js URLs for EMF-embedded PDF fallback rendering, or `false` to disable it.                           |
-| `embeddedFontLimits` | `EmbeddedFontLimits`        | safe defaults | Optional embedded-font resource limit overrides. Omitted fields retain the built-in defaults.                     |
-| `fontFaces`          | `readonly FontFaceConfig[]` | --            | Host-provided font faces for typefaces referenced by the PPTX but not embedded in it.                             |
-| `onSlideChange`      | `(index) => void`           | --            | Shorthand for `slidechange` event                                                                                 |
-| `onSlideRendered`    | `(index, element) => void`  | --            | Shorthand for `sliderendered` event                                                                               |
-| `onSlideError`       | `(index, error) => void`    | --            | Shorthand for `slideerror` event                                                                                  |
-| `onSlideUnmounted`   | `(index) => void`           | --            | Shorthand for `slideunmounted` event                                                                              |
-| `onNodeError`        | `(nodeId, error) => void`   | --            | Shorthand for `nodeerror` event                                                                                   |
-| `onRenderStart`      | `() => void`                | --            | Shorthand for `renderstart` event                                                                                 |
-| `onRenderComplete`   | `() => void`                | --            | Shorthand for `rendercomplete` event                                                                              |
+| Option                | Type                                    | Default       | Description                                                                                                              |
+| --------------------- | --------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `width`               | `number`                                | --            | Container width hint (omit for auto-detect)                                                                              |
+| `fitMode`             | `'contain' \| 'none'`                   | `'contain'`   | Responsive fit or fixed size                                                                                             |
+| `zoomPercent`         | `number`                                | `100`         | Zoom level (10–400)                                                                                                      |
+| `scrollContainer`     | `HTMLElement`                           | --            | Scroll container for IntersectionObserver root                                                                           |
+| `zipLimits`           | `ZipParseLimits`                        | --            | Security limits for ZIP parsing (used by `.open()`). Use `RECOMMENDED_ZIP_LIMITS` for untrusted input.                   |
+| `externalMedia`       | `'allow' \| 'block'`                    | `'allow'`     | Allow or block external media relationships; embedded media remains available. Also applies to thumbnails.               |
+| `lazyMedia`           | `boolean`                               | `false`       | Decode embedded media on demand instead of during ZIP parsing. Best for large decks with windowed list rendering.        |
+| `lazySlides`          | `boolean`                               | `false`       | Parse slide shape/table/chart nodes on demand. Best for large decks with windowed list rendering.                        |
+| `pdfjs`               | `PdfjsConfig`                           | --            | Optional PDF.js URLs for EMF-embedded PDF fallback rendering, or `false` to disable it.                                  |
+| `embeddedFontLimits`  | `EmbeddedFontLimits`                    | safe defaults | Optional embedded-font resource limit overrides. Omitted fields retain the built-in defaults.                            |
+| `fontFaces`           | `readonly FontFaceConfig[]`             | --            | Host-provided font faces for typefaces referenced by the PPTX but not embedded in it.                                    |
+| `metafileTextMetrics` | `'office' \| 'gdi' \| 'powerpoint-mac'` | `'office'`    | Font-cell placement, original Windows GDI placement, or explicit Mac current-position compatibility for vector EMF text. |
+| `onSlideChange`       | `(index) => void`                       | --            | Shorthand for `slidechange` event                                                                                        |
+| `onSlideRendered`     | `(index, element) => void`              | --            | Shorthand for `sliderendered` event                                                                                      |
+| `onSlideError`        | `(index, error) => void`                | --            | Shorthand for `slideerror` event                                                                                         |
+| `onSlideUnmounted`    | `(index) => void`                       | --            | Shorthand for `slideunmounted` event                                                                                     |
+| `onNodeError`         | `(nodeId, error) => void`               | --            | Shorthand for `nodeerror` event                                                                                          |
+| `onRenderStart`       | `() => void`                            | --            | Shorthand for `renderstart` event                                                                                        |
+| `onRenderComplete`    | `() => void`                            | --            | Shorthand for `rendercomplete` event                                                                                     |
 
 All shorthand callbacks are also available as `EventTarget` events (e.g. `viewer.addEventListener('slidechange', ...)`).
 
@@ -266,6 +278,11 @@ const viewer = new PptxViewer(container, {
   ],
 });
 ```
+
+Static TrueType/OpenType byte sources also provide native horizontal advance cells for
+DrawingML text. The renderer retains glyph outlines and kerning, shares derived faces
+between live handles, and removes them after the last dependent handle is disposed.
+CSS sources, WOFF/WOFF2 containers, and variable fonts retain browser advance metrics.
 
 When a font needs native line metrics, supply all three percentage descriptors:
 `ascentOverride`, `descentOverride`, and `lineGapOverride`. Their sum defines the line unit

@@ -53,7 +53,7 @@
       import { renderSlide } from '../../src/renderer/SlideRenderer.ts';
       import { TRUSTED_TESTDATA_ZIP_LIMITS } from './zipLimits.ts';
       import { waitForVisualStability } from './visualStability.ts';
-      import { loadTestFontProfile } from './fontProfile.ts';
+      import { loadTestFontProfile, loadCaseFontProfile } from './fontProfile.ts';
 
       const pdfjs = {
         moduleUrl: new URL('pdfjs-dist/build/pdf.min.mjs', import.meta.url).toString(),
@@ -78,7 +78,7 @@
       const fileParam = params.get('file');
       const slideParam = params.get('slide');
       const fontProfileParam = params.get('fontProfile');
-      const fontProfilePromise = loadTestFontProfile(fontProfileParam);
+      let fontProfilePromise = Promise.resolve({ id: null, fontFaces: undefined });
 
       // Populate file select from testdata directory
       async function populateFileSelect() {
@@ -122,6 +122,16 @@
         statusEl.textContent = 'Loading…';
 
         try {
+          const caseMatch = filePath.match(
+            /^testdata\/(cases|windows-cases)\/([^/]+)\/source\.pptx$/u,
+          );
+          fontProfilePromise = params.has('fontProfile')
+            ? loadTestFontProfile(fontProfileParam)
+            : caseMatch
+              ? loadCaseFontProfile(caseMatch[2], caseMatch[1] === 'windows-cases' ? 'windows' : '')
+              : loadTestFontProfile(null);
+          // Observe profile errors in this load operation before fetching the package.
+          await fontProfilePromise;
           const resp = await fetch(`/${filePath}`);
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const buffer = await resp.arrayBuffer();
@@ -182,6 +192,7 @@
           mediaUrlCache: mediaCache,
           pdfjs,
           fontFaces: fontProfile.fontFaces,
+          metafileTextMetrics: fontProfile.metafileTextMetrics,
         });
         currentHandle = handle;
 

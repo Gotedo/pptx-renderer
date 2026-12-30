@@ -80,13 +80,15 @@ describe('e2e compare metric labels', () => {
   });
 
   it('slide headers show decision metrics while slide diagnostics stay expandable', () => {
-    const scoreStart = html.indexOf('scores.innerHTML = `');
-    const scoreEnd = html.indexOf('`;', scoreStart);
+    const scoreStart = html.indexOf('function slideMetricMarkup(r)');
+    const scoreEnd = html.indexOf('function buildSlideDetail(r)', scoreStart);
     expect(scoreStart).toBeGreaterThanOrEqual(0);
     expect(scoreEnd).toBeGreaterThan(scoreStart);
 
     const scoreTemplate = html.slice(scoreStart, scoreEnd);
-    expect(scoreTemplate).toContain('ssim↑');
+    expect(scoreTemplate).toContain('SSIM ${ratio}');
+    expect(scoreTemplate).toContain('r.ssim.toFixed(4)');
+    expect(scoreTemplate).toContain('Comparing…');
     expect(scoreTemplate).toContain('color↑');
     expect(scoreTemplate).toContain('gate');
     expect(scoreTemplate).not.toContain('fgIoU↑');

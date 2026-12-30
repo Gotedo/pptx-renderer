@@ -25,6 +25,51 @@ import { SafeXmlNode } from '../parser/XmlParser';
 import { getPredefinedTableStyle } from './predefinedTableStyles';
 import { resolveThemeFontStack } from './fontResolver';
 import { splitTiledPatternFillCss } from './cssValues';
+import {
+  captureTableCellBorders,
+  paintTableBorders,
+  rememberTableBorderDash,
+  type TableCellBorders,
+} from './TableBorders';
+
+function measureConnectedTable(
+  wrapper: HTMLElement,
+  ctx: RenderContext,
+  measure: () => void,
+): void {
+  if (wrapper.isConnected) {
+    measure();
+    return;
+  }
+  if (!document.body) return;
+  const root = ctx.measurementRoot?.contains(wrapper) ? ctx.measurementRoot : wrapper;
+  const parent = root.parentNode;
+  const next = root.nextSibling;
+  const previous = {
+    position: root.style.position,
+    left: root.style.left,
+    top: root.style.top,
+    visibility: root.style.visibility,
+    pointerEvents: root.style.pointerEvents,
+    contain: root.style.contain,
+  };
+  Object.assign(root.style, {
+    position: 'fixed',
+    left: '-100000px',
+    top: '0',
+    visibility: 'hidden',
+    pointerEvents: 'none',
+    contain: 'layout style paint',
+  });
+  document.body.append(root);
+  try {
+    measure();
+  } finally {
+    if (parent) parent.insertBefore(root, next?.parentNode === parent ? next : null);
+    else root.remove();
+    Object.assign(root.style, previous);
+  }
+}
 
 function applyCssFillBackground(el: HTMLElement, fillCss: string): void {
   clearCssFillBackground(el);
@@ -375,6 +420,7 @@ function applyStyleBorders(
       const style = resolveLineStyle(ln, ctx);
       if (style.width > 0 && style.color !== 'transparent') {
         td.style[cssProp] = `${Math.max(style.width, 0.5)}px ${style.dash} ${style.color}`;
+        rememberTableBorderDash(td, cssProp, style.dashKind, ln.attr('cap'));
       }
       continue;
     }
@@ -394,10 +440,14 @@ function applyStyleBorders(
 
       // Get width from theme line style
       let width = 1; // default 1px
+      let dashKind = 'solid';
+      let cap: string | undefined;
       if (ctx.theme.lineStyles && ctx.theme.lineStyles.length >= idx) {
         const themeLn = ctx.theme.lineStyles[idx - 1];
         const themeW = themeLn.numAttr('w') ?? 12700; // default 1pt
         width = emuToPx(themeW);
+        dashKind = themeLn.child('prstDash').attr('val') || 'solid';
+        cap = themeLn.attr('cap');
       }
 
       const cssColor =
@@ -406,6 +456,7 @@ function applyStyleBorders(
           : hex;
       if (width > 0) {
         td.style[cssProp] = `${Math.max(width, 0.5)}px solid ${cssColor}`;
+        rememberTableBorderDash(td, cssProp, dashKind, cap);
       }
     }
   }
@@ -472,7 +523,7 @@ export function renderTable(node: TableNodeData, ctx: RenderContext): HTMLElemen
   wrapper.style.top = `${node.position.y}px`;
   wrapper.style.width = `${node.size.w}px`;
   wrapper.style.height = `${node.size.h}px`;
-  wrapper.style.overflow = 'hidden';
+  wrapper.style.overflow = 'visible';
 
   // Apply transforms
   const transforms: string[] = [];
@@ -497,9 +548,11 @@ export function renderTable(node: TableNodeData, ctx: RenderContext): HTMLElemen
 
   // Create table element
   const table = document.createElement('table');
-  table.style.borderCollapse = 'collapse';
+  table.style.borderCollapse = 'separate';
+  table.style.borderSpacing = '0';
+  table.style.boxSizing = 'border-box';
   table.style.width = '100%';
-  table.style.height = '100%';
+  table.style.height = 'auto';
   table.style.tableLayout = 'fixed';
 
   // Apply table background from table style (tblBg)
@@ -520,14 +573,16 @@ export function renderTable(node: TableNodeData, ctx: RenderContext): HTMLElemen
 
   // Render rows
   const tbody = document.createElement('tbody');
+  const borderCells: TableCellBorders[] = [];
+  const textTaskOffset = ctx.asyncTasks?.length ?? 0;
   let colIdx = 0;
   for (let rowIdx = 0; rowIdx < node.rows.length; rowIdx++) {
     const row = node.rows[rowIdx];
     const tr = document.createElement('tr');
     if (row.height > 0 && totalRowHeight > 0) {
-      // Use percentage heights so rows stay proportional within the
-      // table's constrained height instead of expanding beyond it.
-      tr.style.height = `${(row.height / totalRowHeight) * 100}%`;
+      // Each authored row is an independent minimum. A growing header must
+      // not shrink the other rows to preserve the original frame height.
+      tr.style.height = `${row.height * (node.size.h / totalRowHeight)}px`;
     }
 
     colIdx = 0;
@@ -580,6 +635,8 @@ export function renderTable(node: TableNodeData, ctx: RenderContext): HTMLElemen
 
       // Apply direct cell properties (override table style)
       applyCellProperties(td, cell, ctx);
+      td.style.boxSizing = 'border-box';
+      borderCells.push(captureTableCellBorders(td, rowIdx, colIdx, cell.rowSpan, cell.gridSpan));
 
       // Resolve table style text properties (color, bold, italic from tcTxStyle)
       const textProps =
@@ -596,7 +653,8 @@ export function renderTable(node: TableNodeData, ctx: RenderContext): HTMLElemen
           textTarget.style.transformOrigin = 'center center';
         }
         const opts = {
-          defaultLineHeight: '1',
+          defaultLineHeight: '1.2',
+          isTableText: true,
           trimOuterParagraphSpacing: true,
           ...(textProps
             ? {
@@ -622,6 +680,45 @@ export function renderTable(node: TableNodeData, ctx: RenderContext): HTMLElemen
 
   table.appendChild(tbody);
   wrapper.appendChild(table);
+  const gridRows = node.rows.map((row) =>
+    totalRowHeight > 0 ? (row.height * node.size.h) / totalRowHeight : 0,
+  );
+  const gridColumns = node.columns.map((width) =>
+    totalWidth > 0 ? (width * node.size.w) / totalWidth : 0,
+  );
+  const borderSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  borderSvg.setAttribute('data-pptx-table-borders', '');
+  borderSvg.setAttribute('aria-hidden', 'true');
+  borderSvg.style.cssText = 'position:absolute;left:0;top:0;overflow:visible;pointer-events:none';
+  paintTableBorders(borderSvg, borderCells, gridRows, gridColumns);
+  wrapper.append(borderSvg);
+
+  const textTasks = ctx.asyncTasks?.slice(textTaskOffset) ?? [];
+  const layoutTask = (async () => {
+    await Promise.allSettled([...textTasks, ctx.configuredFontsReady]);
+    await document.fonts?.ready;
+    if (ctx.signal?.aborted) return;
+    measureConnectedTable(wrapper, ctx, () => {
+      const usedSize = (
+        element: Element,
+        property: 'width' | 'height',
+        fallback: number,
+      ): number => {
+        const css = getComputedStyle(element)[property];
+        const value = css.endsWith('px') ? parseFloat(css) : NaN;
+        return Number.isFinite(value) && value > 0 ? value : fallback;
+      };
+      const heights = Array.from(tbody.rows, (row, i) => usedSize(row, 'height', gridRows[i]));
+      const widths = Array.from(table.querySelectorAll('col'), (col, i) =>
+        usedSize(col, 'width', gridColumns[i]),
+      );
+      paintTableBorders(borderSvg, borderCells, heights, widths);
+      const height = heights.reduce((a, b) => a + b, 0);
+      if (heights.length && widths.length && height > 0) wrapper.style.height = `${height}px`;
+    });
+  })();
+  ctx.asyncTasks?.push(layoutTask);
+  if (!ctx.asyncTasks) void layoutTask.catch(() => undefined);
   return wrapper;
 }
 
@@ -716,5 +813,6 @@ function applyBorder(
   const style = resolveLineStyle(ln, ctx);
   if (style.width > 0 && style.color !== 'transparent') {
     td.style[cssProp] = `${Math.max(style.width, 0.5)}px ${style.dash} ${style.color}`;
+    rememberTableBorderDash(td, cssProp, style.dashKind, ln.attr('cap'));
   }
 }

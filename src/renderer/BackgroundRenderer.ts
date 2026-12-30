@@ -13,6 +13,7 @@ import {
   type GradientFillData,
 } from './StyleResolver';
 import { hexToRgb } from '../utils/color';
+import { resolveBlipOpacity } from '../utils/blipOpacity';
 import { isExternalTargetMode, RelEntry } from '../parser/RelParser';
 import { findMediaByTarget, findMediaByTargetAsync, getOrCreateBlobUrl } from '../utils/media';
 import { isAllowedExternalMediaUrl } from '../utils/urlSafety';
@@ -582,27 +583,6 @@ function applySourceCropLayer(cropLayer: HTMLElement, srcRect: SafeXmlNode): voi
   cropLayer.style.top = `${-top * scaleY * 100}%`;
   cropLayer.style.width = `${scaleX * 100}%`;
   cropLayer.style.height = `${scaleY * 100}%`;
-}
-
-function resolveBlipOpacity(blip: SafeXmlNode): number {
-  let alpha = 1;
-
-  const alphaModFix = blip.child('alphaModFix');
-  if (alphaModFix.exists()) {
-    alpha *= (alphaModFix.numAttr('amt') ?? 100000) / 100000;
-  }
-
-  const alphaMod = blip.child('alphaMod');
-  if (alphaMod.exists()) {
-    alpha *= (alphaMod.numAttr('val') ?? 100000) / 100000;
-  }
-
-  const alphaOff = blip.child('alphaOff');
-  if (alphaOff.exists()) {
-    alpha += (alphaOff.numAttr('val') ?? 0) / 100000;
-  }
-
-  return Math.max(0, Math.min(1, alpha));
 }
 
 function pctAttr(node: SafeXmlNode, name: string): number {

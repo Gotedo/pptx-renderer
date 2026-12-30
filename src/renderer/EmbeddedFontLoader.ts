@@ -1,4 +1,5 @@
 import { decompressMtx } from 'mtx-decompressor';
+import { prepareLegacyKerning } from '../utils/legacyKerning';
 import type { EmbeddedFontFaceData, PresentationData } from '../model/Presentation';
 
 const EOT_MAGIC = 0x504c;
@@ -21,7 +22,9 @@ export const DEFAULT_EMBEDDED_FONT_LIMITS = Object.freeze({
   maxProcessingMs: 250,
 }) satisfies Required<EmbeddedFontLimits>;
 
-function resolveEmbeddedFontLimits(limits: EmbeddedFontLimits): Required<EmbeddedFontLimits> {
+export function resolveEmbeddedFontLimits(
+  limits: EmbeddedFontLimits,
+): Required<EmbeddedFontLimits> {
   const resolved = { ...DEFAULT_EMBEDDED_FONT_LIMITS, ...limits };
   if (!Number.isSafeInteger(resolved.maxFaces) || resolved.maxFaces < 0) {
     throw new Error('Invalid embedded font limit: maxFaces must be a non-negative integer');
@@ -201,10 +204,11 @@ export function useEmbeddedFonts(
 
       try {
         const payload = extractEotPayload(face.data, resolvedLimits.maxInputBytesPerFace);
-        const fontBytes = decompressMtx(payload.bytes, {
+        const decoded = decompressMtx(payload.bytes, {
           compressed: payload.compressed,
           encrypted: payload.encrypted,
         });
+        const fontBytes = prepareLegacyKerning(decoded);
         if (now() - startedAt > resolvedLimits.maxProcessingMs) {
           state.rejected.add(key);
           break;

@@ -111,6 +111,7 @@
   },
   "dependencies": {
     "echarts": "^6.0.0",
+    "emf-converter": "5.0.21",
     "jszip": "^3.10.1",
     "mtx-decompressor": "^1.4.2"
   },

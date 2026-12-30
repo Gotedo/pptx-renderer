@@ -49,6 +49,8 @@ export interface ViewerOptions {
   embeddedFontLimits?: EmbeddedFontLimits;
   /** Host-provided faces for fonts referenced by the PPTX but not embedded in it. */
   fontFaces?: readonly FontFaceConfig[];
+  /** Vector EMF text cells: Office placement (default), or original Windows GDI metrics. */
+  metafileTextMetrics?: 'office' | 'gdi' | 'powerpoint-mac';
   onSlideChange?: (index: number) => void;
   onSlideRendered?: (index: number, element: HTMLElement) => void;
   onSlideError?: (index: number, error: unknown) => void;
@@ -497,6 +499,7 @@ export class PptxViewer extends EventTarget {
       externalMedia: this.viewerOptions.externalMedia,
       embeddedFontLimits: this.viewerOptions.embeddedFontLimits,
       fontFaces: this.viewerOptions.fontFaces,
+      metafileTextMetrics: this.viewerOptions.metafileTextMetrics,
     });
 
     if (scale !== undefined && scale !== 1) {
@@ -995,6 +998,7 @@ export class PptxViewer extends EventTarget {
         externalMedia: this.viewerOptions.externalMedia,
         embeddedFontLimits: this.viewerOptions.embeddedFontLimits,
         fontFaces: this.viewerOptions.fontFaces,
+        metafileTextMetrics: this.viewerOptions.metafileTextMetrics,
         chartInstances: this.chartInstances,
       });
 
@@ -1228,6 +1232,7 @@ export class PptxViewer extends EventTarget {
         externalMedia: this.viewerOptions.externalMedia,
         embeddedFontLimits: this.viewerOptions.embeddedFontLimits,
         fontFaces: this.viewerOptions.fontFaces,
+        metafileTextMetrics: this.viewerOptions.metafileTextMetrics,
         chartInstances: this.chartInstances,
       });
       this.slideHandles.set(this.currentSlide, handle);

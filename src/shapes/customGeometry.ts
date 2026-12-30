@@ -3,6 +3,13 @@
  */
 
 import { SafeXmlNode } from '../parser/XmlParser';
+import { parseOoxmlBool } from '../parser/booleans';
+
+export interface CustomGeometryPath {
+  d: string;
+  fill: 'norm' | 'none' | 'lighten' | 'lightenLess' | 'darken' | 'darkenLess';
+  stroke: boolean;
+}
 
 function inferPathExtent(pathNode: SafeXmlNode): { w: number; h: number } {
   let maxX = 0;
@@ -42,19 +49,20 @@ function inferPathExtent(pathNode: SafeXmlNode): { w: number; h: number } {
  * @param height - Target height in pixels
  * @returns SVG path d-attribute string
  */
-export function renderCustomGeometry(
+export function renderCustomGeometryPaths(
   custGeom: SafeXmlNode,
   width: number,
   height: number,
   sourceExtent?: { w: number; h: number },
-): string {
+): CustomGeometryPath[] {
   const pathLst = custGeom.child('pathLst');
-  if (!pathLst.exists()) return '';
+  if (!pathLst.exists()) return [];
 
   const paths = pathLst.children('path');
-  const segments: string[] = [];
+  const rendered: CustomGeometryPath[] = [];
 
   for (const pathNode of paths) {
+    const segments: string[] = [];
     const fallbackExtent = inferPathExtent(pathNode);
     const pathW = pathNode.numAttr('w') ?? sourceExtent?.w ?? fallbackExtent.w;
     const pathH = pathNode.numAttr('h') ?? sourceExtent?.h ?? fallbackExtent.h;
@@ -172,7 +180,32 @@ export function renderCustomGeometry(
           break;
       }
     }
+    const fill = pathNode.attr('fill');
+    rendered.push({
+      d: segments.join(' '),
+      fill:
+        fill === 'none' ||
+        fill === 'lighten' ||
+        fill === 'lightenLess' ||
+        fill === 'darken' ||
+        fill === 'darkenLess'
+          ? fill
+          : 'norm',
+      stroke: pathNode.attr('stroke') === undefined || parseOoxmlBool(pathNode.attr('stroke')),
+    });
   }
 
-  return segments.join(' ');
+  return rendered;
+}
+
+/** Combined contour retained for callers that only need geometry. */
+export function renderCustomGeometry(
+  custGeom: SafeXmlNode,
+  width: number,
+  height: number,
+  sourceExtent?: { w: number; h: number },
+): string {
+  return renderCustomGeometryPaths(custGeom, width, height, sourceExtent)
+    .map((path) => path.d)
+    .join(' ');
 }

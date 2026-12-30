@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   resolveComparePanelState,
+  comparisonDiffUrl,
   mergeServerMetricsIntoSlides,
   resolveComparablePdfPages,
   resolveCompareSlideCounts,
@@ -99,6 +100,15 @@ describe('resolveComparePanelState', () => {
       truth: true,
       render: true,
       diff: true,
+    });
+  });
+
+  it('keeps the third column visible in triple view while its diff is pending', () => {
+    expect(resolveComparePanelState('triple', false, false)).toMatchObject({
+      truth: true,
+      render: true,
+      diff: true,
+      compact: false,
     });
   });
 });
@@ -273,5 +283,40 @@ describe('mergeServerMetricsIntoSlides', () => {
       needsReview: null,
       hasDiff: true,
     });
+  });
+});
+
+describe('versioned comparison images', () => {
+  it('uses a stable content version rather than a request ID', () => {
+    const version = 'a'.repeat(64);
+    expect(comparisonDiffUrl('deck name', 2, 'windows', version)).toBe(
+      `/api/diff/deck%20name/2?source=windows&v=${version}`,
+    );
+    expect(comparisonDiffUrl('deck', 0, '', version)).toBe(`/api/diff/deck/0?v=${version}`);
+    expect(comparisonDiffUrl('deck', 0, '', '../invalid')).toBe('/api/diff/deck/0');
+  });
+  it('propagates a new version and clears it while a slide is unavailable', () => {
+    const slide = {
+      index: 0,
+      hasComparablePdf: true,
+      ssim: null,
+      mae: null,
+      fgIou: null,
+      fgIouTolerant: null,
+      chamferScore: null,
+      colorHistCorr: null,
+      needsReview: null,
+      hasDiff: false,
+    };
+    const first = mergeServerMetricsIntoSlides(
+      [slide],
+      [{ slideIdx: 0, ssim: 0.99, diffVersion: 'a'.repeat(64) }],
+    );
+    expect(first[0].diffVersion).toBe('a'.repeat(64));
+    const second = mergeServerMetricsIntoSlides(first, [
+      { slideIdx: 0, ssim: 0.98, diffVersion: 'b'.repeat(64) },
+    ]);
+    expect(second[0].diffVersion).toBe('b'.repeat(64));
+    expect(mergeServerMetricsIntoSlides(second, [])[0].diffVersion).toBeNull();
   });
 });

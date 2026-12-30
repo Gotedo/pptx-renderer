@@ -257,6 +257,32 @@
         background: rgba(108, 140, 255, 0.2);
         border-color: var(--blue);
       }
+      .slide-card-header {
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .slide-card-header .slide-scores,
+      .slide-metric-values {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .slide-ssim {
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .slide-panels.three {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .diff-pending {
+        padding: 32px 12px;
+        color: var(--text-dim);
+      }
+      #evaluation-progress {
+        color: var(--text-dim);
+        font-size: 12px;
+      }
       .slide-panels.diff-only {
         grid-template-columns: minmax(0, 1fr);
       }
@@ -320,6 +346,7 @@
         </select>
         <button id="btn-evaluate" class="active">Evaluate</button>
         <button id="btn-eval-all" class="primary">Evaluate All Files</button>
+        <span id="evaluation-progress" role="status" aria-live="polite"></span>
         <select id="view-mode">
           <option value="side-by-side">Side by Side</option>
           <option value="diff-first">Diff First</option>
@@ -417,9 +444,12 @@
       } from '../../src/index.ts';
       import { renderSlide } from '../../src/renderer/SlideRenderer.ts';
       import { TRUSTED_TESTDATA_ZIP_LIMITS } from './zipLimits.ts';
+      import { loadCaseFontProfile } from './fontProfile.ts';
+      import { evaluateWithProgress } from './evaluationProgress.ts';
       import { computePanelScale } from '../../src/utils/previewScale.ts';
       import {
         mergeServerMetricsIntoSlides,
+        comparisonDiffUrl,
         resolveComparePanelState,
         resolveComparablePdfPages,
         resolveCompareSlideCounts,
@@ -458,6 +488,7 @@
       const renderWidth = 960;
       let renderHeight = 540; // updated during evaluate()
       let latestEvaluationId = 0;
+      let latestSelectedRequest = 0;
       let activeCompareViewer = null;
       const activePngObjectUrls = new Set();
 
@@ -629,7 +660,9 @@
       // -----------------------------------------------------------------------
       async function checkServer() {
         try {
-          const resp = await fetch('/api/test-files' + sourceQuery());
+          const resp = await fetch('/api/test-files' + sourceQuery(), {
+            signal: AbortSignal.timeout(5000),
+          });
           if (resp.ok) {
             const payload = await resp.json().catch(() => null);
             if (payload && Array.isArray(payload.files)) {
@@ -644,7 +677,7 @@
         document.getElementById('server-dot').classList.remove('connected');
         document.getElementById('server-label').textContent = 'No SSIM server';
       }
-      checkServer();
+      await checkServer();
 
       async function loadManualReviewForFile(testFile) {
         manualReviewEntries.clear();
@@ -852,8 +885,10 @@
         metricsPending,
       }) {
         document.getElementById('sum-slides').textContent = slideCount;
-        setSummary('sum-text-cov', 'sum-text-cov-wrap', avgTextCov, [90, 75, 50]);
-        document.getElementById('sum-shape-count').textContent = totalShapes;
+        if (typeof avgTextCov === 'number')
+          setSummary('sum-text-cov', 'sum-text-cov-wrap', avgTextCov, [90, 75, 50]);
+        else setSummaryInfo('sum-text-cov', 'sum-text-cov-wrap', 'N/A');
+        document.getElementById('sum-shape-count').textContent = totalShapes ?? 'N/A';
 
         const pendingText = '...';
         const noneText = 'N/A';
@@ -989,17 +1024,10 @@
       // -----------------------------------------------------------------------
       // Server-side SSIM (replaces canvas-based pixel comparison)
       // -----------------------------------------------------------------------
-      async function fetchServerSSIM(testFile) {
+      async function fetchServerSSIM(testFile, onProgress, isCurrent) {
         if (!serverAvailable) return null;
         try {
-          const resp = await fetch(
-            `/api/evaluate/${encodeURIComponent(testFile)}${sourceQuery()}`,
-            {
-              method: 'POST',
-            },
-          );
-          if (!resp.ok) return null;
-          return await resp.json();
+          return await evaluateWithProgress(testFile, currentSource, onProgress, isCurrent);
         } catch {
           return null;
         }
@@ -1018,8 +1046,15 @@
         const isStale = () => evaluationId !== latestEvaluationId;
         const t0 = performance.now();
         log('info', `Starting evaluation: ${label}`);
+        document.getElementById('evaluation-progress').textContent = 'Preparing comparison…';
 
         try {
+          const fontProfile = allTestFiles.includes(label)
+            ? await loadCaseFontProfile(label, currentSource)
+            : { id: null, fontFaces: undefined };
+          if (isStale()) return;
+          window.__fontProfile = fontProfile.id;
+          if (fontProfile.id) log('info', `Font profile: ${fontProfile.id}`);
           // Parse PPTX
           log('info', 'Parsing PPTX…');
           const files = await parseZip(pptxBuffer, TRUSTED_TESTDATA_ZIP_LIMITS);
@@ -1110,6 +1145,8 @@
             zipLimits: TRUSTED_TESTDATA_ZIP_LIMITS,
             pdfjs: rendererPdfjs,
             listOptions: buildListOptions(),
+            fontFaces: fontProfile.fontFaces,
+            metafileTextMetrics: fontProfile.metafileTextMetrics,
           });
           const renderMs = performance.now() - renderStart;
 
@@ -1153,7 +1190,26 @@
               'info',
               'Requesting server-side visual metrics in background (Playwright + scikit-image)…',
             );
-            ssimPromise = fetchServerSSIM(label);
+            ssimPromise = fetchServerSSIM(
+              label,
+              (progress) => {
+                if (isStale()) return;
+                slideResults = mergeServerMetricsIntoSlides(slideResults, progress.perSlide || []);
+                const completed = new Set((progress.perSlide || []).map((r) => r.slideIdx));
+                slideResults = slideResults.map((r) => ({
+                  ...r,
+                  metricsPending: !completed.has(r.index) && r.hasComparablePdf,
+                  evaluationId: progress.evaluationId,
+                }));
+                currentSlideResults = slideResults;
+                updateSlideMetrics(slideResults);
+                const progressText = `Comparing ${progress.completedSlideCount} / ${progress.slideCount} slides`;
+                const progressLabel = document.getElementById('evaluation-progress');
+                if (progressLabel.textContent !== progressText)
+                  progressLabel.textContent = progressText;
+              },
+              () => !isStale(),
+            );
           }
 
           // Build per-slide results — use pre-rendered PDF canvases
@@ -1176,6 +1232,7 @@
               pngUrl: pngUrls[i] || null,
               pptxEl: i < slideEls.length ? slideEls[i] : null,
               ssim: null,
+              metricsPending: shouldFetchServerMetrics && hasComparablePdf,
               colorHistCorr: null,
               mae: null,
               fgIou: null,
@@ -1237,6 +1294,10 @@
 
           // Render UI
           renderSlideCards(slideResults);
+          if (!shouldFetchServerMetrics) {
+            document.getElementById('evaluation-progress').textContent =
+              'Slides rendered; comparison unavailable';
+          }
           const renderReadyMs = performance.now() - t0;
           log('pass', `Slides rendered in ${renderReadyMs.toFixed(0)}ms`);
 
@@ -1282,8 +1343,12 @@
               renderMs,
               metricsPending: false,
             });
+            slideResults = slideResults.map((r) => ({ ...r, metricsPending: false }));
             currentSlideResults = slideResults;
-            renderSlideCards(slideResults);
+            updateSlideMetrics(slideResults);
+            document.getElementById('evaluation-progress').textContent = ssimData
+              ? `Compared ${ssimData.perSlide?.length ?? 0} / ${slideCount} slides`
+              : 'Comparison unavailable — retry Evaluate';
           }
 
           const elapsed = performance.now() - t0;
@@ -1304,6 +1369,7 @@
             slideResults,
           };
         } catch (e) {
+          document.getElementById('evaluation-progress').textContent = 'Comparison failed';
           log('fail', `Error: ${e.message || e}`);
           renderMainError(e);
           console.error(e);
@@ -1364,6 +1430,137 @@
         }
       }
 
+      function slideMetricMarkup(r) {
+        const ratio =
+          typeof r.ssim === 'number' ? r.ssim.toFixed(4) : r.metricsPending ? 'Comparing…' : 'N/A';
+        const ssimBadge = typeof r.ssim === 'number' ? scoreBadge(r.ssim * 100, [95, 85, 70]) : '';
+        const color = pct(r.colorHistCorr);
+        const colorBadge = color !== null ? scoreBadge(color, [85, 60, 40]) : 'N/A';
+        return `<span class="slide-ssim">SSIM ${ratio} ${ssimBadge}</span>
+          <span>${colorBadge} color↑</span>
+          <span>${autoGateBadge(resolveSlideAutoGate(r))} gate</span>`;
+      }
+
+      function buildSlideDetail(r) {
+        const slideGate = resolveSlideAutoGate(r);
+        const detail = document.createElement('div');
+        detail.className = 'slide-detail';
+        const reviewLabel = r.needsReview === null ? 'N/A' : r.needsReview ? 'yes' : 'no';
+        detail.innerHTML = `
+          <h4 style="margin:4px 0 2px;font-size:11px;color:#8899aa;text-transform:uppercase;letter-spacing:0.5px">Pass / Fail</h4>
+          <div class="detail-kv"><span class="k">Auto Gate</span><span>${slideGate.label}</span></div>
+          <div class="detail-kv"><span class="k">SSIM ↑</span><span>${r.ssim !== null ? r.ssim.toFixed(4) + ' (' + fmtPct(r.ssim) + ')' : r.metricsPending ? 'Comparing…' : 'N/A'}</span></div>
+          <div class="detail-kv"><span class="k">Color Corr ↑</span><span>${fmtPct(r.colorHistCorr)}</span></div>
+          <div class="detail-kv"><span class="k">Needs Review</span><span>${reviewLabel}</span></div>
+        `;
+        const diagnostics = document.createElement('details');
+        diagnostics.className = 'slide-diagnostics';
+        diagnostics.innerHTML = `
+            <summary>Diagnostics</summary>
+            <div class="slide-diagnostics-grid">
+              <div class="detail-kv"><span class="k">FG IoU (±1px) ↑</span><span>${fmtPct(r.fgIouTolerant)}</span></div>
+              <div class="detail-kv"><span class="k">FG IoU (raw) ↑</span><span>${fmtPct(r.fgIou)}</span></div>
+              <div class="detail-kv"><span class="k">Chamfer Score ↑</span><span>${fmtPct(r.chamferScore)}</span></div>
+              <div class="detail-kv"><span class="k">MAE ↓</span><span>${fmtPct(r.mae)}</span></div>
+              <div class="detail-kv"><span class="k">Text Coverage</span><span>${typeof r.textCoverage === 'number' ? r.textCoverage.toFixed(1) + '%' : 'N/A'}</span></div>
+              <div class="detail-kv"><span class="k">Model Words</span><span>${r.modelWordCount ?? 'N/A'}</span></div>
+              <div class="detail-kv"><span class="k">PDF Words</span><span>${r.pdfWordCount ?? 'N/A'}</span></div>
+              <div class="detail-kv"><span class="k">Shape Count</span><span>${r.shapeCount ?? 'N/A'}</span></div>
+            </div>
+          `;
+        if (r.loadStructural)
+          diagnostics.addEventListener('toggle', () => {
+            if (diagnostics.open) void r.loadStructural();
+          });
+        detail.appendChild(diagnostics);
+        if (r.cartesianChart) {
+          const chart = r.cartesianChart;
+          const chartEvidence = document.createElement('div');
+          chartEvidence.className = 'slide-diagnostics-grid';
+          chartEvidence.style.marginTop = '8px';
+          const localStatus = chart.evaluable
+            ? chart.passed
+              ? 'LOCAL PASS'
+              : 'LOCAL FAIL'
+            : `N/A (${chart.reason || 'not evaluable'})`;
+          const rows = [
+            ['Cartesian Local Evidence', localStatus],
+            ['Chart Family', chart.family || 'N/A'],
+            ['Plot-bound Error ↓', fmtPct(chart.plotBounds?.maxErrorRatio)],
+            ['Series Ink IoU ↑', fmtPct(chart.seriesInk?.fgIouTolerant)],
+            ['Series Color Error ↓', fmtPct(chart.seriesInk?.meanLabDistance)],
+          ];
+          for (const [label, value] of rows) {
+            const row = document.createElement('div');
+            row.className = 'detail-kv';
+            const key = document.createElement('span');
+            key.className = 'k';
+            key.textContent = label;
+            const result = document.createElement('span');
+            result.textContent = value;
+            row.append(key, result);
+            chartEvidence.appendChild(row);
+          }
+          const note = document.createElement('div');
+          note.style.cssText = 'margin-top:5px;color:#778899;font-size:10px;';
+          note.textContent =
+            'Local chart evidence is diagnostic and does not replace the full-slide gate.';
+          detail.append(chartEvidence, note);
+        }
+        return detail;
+      }
+
+      function updateSlideMetrics(slideResults) {
+        for (const r of slideResults) {
+          const refs = builtCards?.get(r.index);
+          if (!refs) continue;
+          const signature = JSON.stringify([
+            r.ssim,
+            r.mae,
+            r.fgIou,
+            r.fgIouTolerant,
+            r.chamferScore,
+            r.colorHistCorr,
+            r.needsReview,
+            r.hasDiff,
+            r.diffVersion,
+            r.textCoverage,
+            r.shapeCount,
+            r.metricsPending,
+            r.cartesianChart,
+          ]);
+          if (refs.metricSignature === signature) continue;
+          refs.metricSignature = signature;
+          refs.scores.innerHTML = slideMetricMarkup(r);
+          const detail = buildSlideDetail(r);
+          const wasOpen = refs.detail.querySelector('details')?.open;
+          if (wasOpen && detail.querySelector('details'))
+            detail.querySelector('details').open = true;
+          refs.detail.replaceWith(detail);
+          refs.detail = detail;
+          refs.diffPanel.dataset.hasDiff = r.hasDiff && r.testFile ? 'true' : 'false';
+          if (r.hasDiff && r.testFile) {
+            refs.diffPanel.querySelector('.diff-pending')?.remove();
+            let img = refs.diffPanel.querySelector('img');
+            if (!img) {
+              img = document.createElement('img');
+              img.alt = `Diff slide ${r.index + 1}`;
+              img.loading = 'lazy';
+              refs.diffPanel.appendChild(img);
+            }
+            const url = comparisonDiffUrl(r.testFile, r.index, currentSource, r.diffVersion);
+            if (img.getAttribute('src') !== url) img.src = url;
+          } else if (!r.hasDiff) {
+            const placeholder = refs.diffPanel.querySelector('.diff-pending');
+            if (placeholder)
+              placeholder.textContent = r.metricsPending
+                ? 'Comparing this slide…'
+                : 'Diff unavailable';
+          }
+        }
+        applyViewAndFilter();
+      }
+
       function buildSlideCards(slideResults) {
         builtCards = new Map();
         expandedDiffCards.clear();
@@ -1375,18 +1572,6 @@
           card.dataset.slideIndex = String(r.index);
 
           // Header
-          const ssimPct = r.ssim !== null ? r.ssim * 100 : null;
-          const colorPct = pct(r.colorHistCorr);
-          const ssimBadge =
-            ssimPct !== null
-              ? scoreBadge(ssimPct, [95, 85, 70])
-              : '<span class="score-badge bad">N/A</span>';
-          const colorBadge =
-            colorPct !== null
-              ? scoreBadge(colorPct, [85, 60, 40])
-              : '<span class="score-badge bad">N/A</span>';
-          const slideGate = resolveSlideAutoGate(r);
-          const gateBadge = autoGateBadge(slideGate);
           const hdr = document.createElement('div');
           hdr.className = 'slide-card-header';
           const encodedTestFile = r.testFile ? encodeURIComponent(r.testFile) : '';
@@ -1419,10 +1604,8 @@
           headerActions.appendChild(toggleBtn);
 
           const scores = document.createElement('span');
-          scores.innerHTML = `
-              ${ssimBadge} ssim↑
-              ${colorBadge} color↑
-              ${gateBadge} gate`;
+          scores.className = 'slide-metric-values';
+          scores.innerHTML = slideMetricMarkup(r);
           headerActions.appendChild(scores);
           hdr.appendChild(headerActions);
           card.appendChild(hdr);
@@ -1446,6 +1629,11 @@
             img.src = r.pngUrl;
             img.style.width = '100%';
             img.alt = `PNG ground truth slide ${r.index + 1}`;
+            img.loading = 'lazy';
+            if (r.referenceSize ?? r.captureSize) {
+              const size = r.referenceSize ?? r.captureSize;
+              img.style.aspectRatio = `${size.width} / ${size.height}`;
+            }
             pngContainer.appendChild(img);
           }
           if (hasPdf) {
@@ -1489,7 +1677,7 @@
               btnPng.classList.remove('active');
             });
           } else if (hasPng) {
-            gtLabel.textContent = 'PNG (Ground Truth)';
+            gtLabel.textContent = r.referenceLabel ?? 'PNG (Ground Truth)';
             pdfContainer.style.display = 'none';
           } else if (hasPdf) {
             // No PNG available — show PDF as default ground truth
@@ -1514,7 +1702,15 @@
           const pptxPanel = document.createElement('div');
           pptxPanel.className = 'panel';
           pptxPanel.innerHTML = '<div class="panel-label">PPTX (Rendered)</div>';
-          if (r.pptxEl) {
+          if (r.pptxImageUrl) {
+            const img = document.createElement('img');
+            img.src = r.pptxImageUrl;
+            img.alt = `PPTX rendered slide ${r.index + 1}`;
+            img.loading = 'lazy';
+            img.style.width = '100%';
+            img.style.aspectRatio = `${r.captureSize.width} / ${r.captureSize.height}`;
+            pptxPanel.appendChild(img);
+          } else if (r.pptxEl) {
             const wrapper = document.createElement('div');
             wrapper.className = 'pptx-scale-wrapper';
             const el = r.pptxEl;
@@ -1535,14 +1731,13 @@
           diffPanel.innerHTML = '<div class="panel-label">Diff Heatmap</div>';
           if (r.hasDiff && r.testFile) {
             const img = document.createElement('img');
-            img.src = `/api/diff/${encodeURIComponent(r.testFile)}/${r.index}${sourceQuery()}`;
+            img.src = comparisonDiffUrl(r.testFile, r.index, currentSource, r.diffVersion);
             img.style.width = '100%';
             img.alt = `Diff slide ${r.index + 1}`;
             img.loading = 'lazy';
             diffPanel.appendChild(img);
           } else {
-            diffPanel.innerHTML +=
-              '<div style="padding:20px;color:#666">No diff (server needed)</div>';
+            diffPanel.innerHTML += `<div class="diff-pending">${r.metricsPending ? 'Comparing this slide…' : 'Diff unavailable'}</div>`;
           }
           panels.appendChild(diffPanel);
 
@@ -1555,66 +1750,7 @@
           fallbackNotice.style.display = 'none';
           card.appendChild(fallbackNotice);
 
-          // Detail
-          const detail = document.createElement('div');
-          detail.className = 'slide-detail';
-          const reviewLabel = r.needsReview === null ? 'N/A' : r.needsReview ? 'yes' : 'no';
-          detail.innerHTML = `
-          <h4 style="margin:4px 0 2px;font-size:11px;color:#8899aa;text-transform:uppercase;letter-spacing:0.5px">Pass / Fail</h4>
-          <div class="detail-kv"><span class="k">Auto Gate</span><span>${slideGate.label}</span></div>
-          <div class="detail-kv"><span class="k">SSIM ↑</span><span>${fmtPct(r.ssim)}</span></div>
-          <div class="detail-kv"><span class="k">Color Corr ↑</span><span>${fmtPct(r.colorHistCorr)}</span></div>
-          <div class="detail-kv"><span class="k">Needs Review</span><span>${reviewLabel}</span></div>
-        `;
-          const diagnostics = document.createElement('details');
-          diagnostics.className = 'slide-diagnostics';
-          diagnostics.innerHTML = `
-            <summary>Diagnostics</summary>
-            <div class="slide-diagnostics-grid">
-              <div class="detail-kv"><span class="k">FG IoU (±1px) ↑</span><span>${fmtPct(r.fgIouTolerant)}</span></div>
-              <div class="detail-kv"><span class="k">FG IoU (raw) ↑</span><span>${fmtPct(r.fgIou)}</span></div>
-              <div class="detail-kv"><span class="k">Chamfer Score ↑</span><span>${fmtPct(r.chamferScore)}</span></div>
-              <div class="detail-kv"><span class="k">MAE ↓</span><span>${fmtPct(r.mae)}</span></div>
-              <div class="detail-kv"><span class="k">Text Coverage</span><span>${r.textCoverage.toFixed(1)}%</span></div>
-              <div class="detail-kv"><span class="k">Model Words</span><span>${r.modelWordCount}</span></div>
-              <div class="detail-kv"><span class="k">PDF Words</span><span>${r.pdfWordCount}</span></div>
-              <div class="detail-kv"><span class="k">Shape Count</span><span>${r.shapeCount}</span></div>
-            </div>
-          `;
-          detail.appendChild(diagnostics);
-          if (r.cartesianChart) {
-            const chart = r.cartesianChart;
-            const chartEvidence = document.createElement('div');
-            chartEvidence.className = 'slide-diagnostics-grid';
-            chartEvidence.style.marginTop = '8px';
-            const localStatus = chart.evaluable
-              ? chart.passed
-                ? 'LOCAL PASS'
-                : 'LOCAL FAIL'
-              : `N/A (${chart.reason || 'not evaluable'})`;
-            const rows = [
-              ['Cartesian Local Evidence', localStatus],
-              ['Chart Family', chart.family || 'N/A'],
-              ['Plot-bound Error ↓', fmtPct(chart.plotBounds?.maxErrorRatio)],
-              ['Series Ink IoU ↑', fmtPct(chart.seriesInk?.fgIouTolerant)],
-              ['Series Color Error ↓', fmtPct(chart.seriesInk?.meanLabDistance)],
-            ];
-            for (const [label, value] of rows) {
-              const row = document.createElement('div');
-              row.className = 'detail-kv';
-              const key = document.createElement('span');
-              key.className = 'k';
-              key.textContent = label;
-              const result = document.createElement('span');
-              result.textContent = value;
-              row.append(key, result);
-              chartEvidence.appendChild(row);
-            }
-            const note = document.createElement('div');
-            note.style.cssText = 'margin-top:5px;color:#778899;font-size:10px;';
-            note.textContent = 'Local chart evidence is diagnostic and does not replace the full-slide gate.';
-            detail.append(chartEvidence, note);
-          }
+          const detail = buildSlideDetail(r);
           card.appendChild(detail);
 
           if (r.testFile && serverAvailable) {
@@ -1708,6 +1844,8 @@
           main.appendChild(card);
           builtCards.set(r.index, {
             card,
+            scores,
+            detail,
             panels,
             gtPanel,
             pptxPanel,
@@ -1814,10 +1952,127 @@
         };
       }
 
+      async function showPreparedEvaluation(data, label) {
+        // A partial/hidden deck retains the live path, including PPTX-only pages.
+        if (
+          data.perSlide?.length !== data.slideCount ||
+          data.perSlide.some(
+            (r) =>
+              r.hidden ||
+              !/^[a-f0-9]{64}$/.test(r.diffVersion ?? '') ||
+              !(r.captureSize?.width > 0 && r.captureSize?.height > 0),
+          )
+        )
+          return false;
+        cleanupRenderedEvaluation();
+        clearLog();
+        const id = ++latestEvaluationId;
+        await loadManualReviewForFile(label);
+        if (id !== latestEvaluationId) return true;
+        window.__fontProfile = data.provenance?.runtime?.fontProfile?.id ?? null;
+        let structuralTask = null;
+        let results;
+        const updateSummary = (structural = null) =>
+          updateSummaryBar({
+            slideCount: data.slideCount,
+            avgTextCov: structural
+              ? structural.reduce((n, r) => n + r.textCoverage, 0) / structural.length
+              : null,
+            totalShapes: structural ? structural.reduce((n, r) => n + r.shapeCount, 0) : null,
+            avgSsim: pct(data.avgSsim),
+            avgMae: pct(data.avgMae),
+            avgFgIou: pct(data.avgFgIou),
+            avgFgIouTolerant: pct(data.avgFgIouTolerant),
+            avgColorHistCorr: pct(data.avgColorHistCorr),
+            quality: data.quality ?? null,
+            renderMs: 0,
+            metricsPending: false,
+          });
+        const loadStructural = () =>
+          (structuralTask ??= (async () => {
+            try {
+              const { pdfBuffer, pptxBuffer } = await fetchPair(label);
+              const presentation = buildPresentation(
+                await parseZip(pptxBuffer, TRUSTED_TESTDATA_ZIP_LIMITS),
+              );
+              const serialized = serializePresentation(presentation);
+              const pdf = await pdfjsLib.getDocument({ data: pdfBuffer }).promise;
+              const texts = [];
+              try {
+                for (let i = 1; i <= pdf.numPages; i++)
+                  texts.push((await (await pdf.getPage(i)).getTextContent()).items);
+              } finally {
+                await pdf.destroy();
+              }
+              if (id !== latestEvaluationId) return;
+              const structural = analyzeStructural(
+                serialized,
+                texts,
+                resolveComparablePdfPages(serialized.slides, texts.length),
+              );
+              results = results.map((r, i) => ({ ...r, ...structural[i] }));
+              currentSlideResults = results;
+              updateSlideMetrics(results);
+              updateSummary(structural);
+            } catch (error) {
+              if (id === latestEvaluationId)
+                log('warn', `Structural diagnostics unavailable: ${error.message}`);
+            }
+          })());
+        results = data.perSlide.map((row) => {
+          const suffix = comparisonDiffUrl(
+            label,
+            row.slideIdx,
+            currentSource,
+            row.diffVersion,
+          ).split('?')[1];
+          return {
+            ...row,
+            index: row.slideIdx,
+            testFile: label,
+            hasComparablePdf: true,
+            hasDiff: true,
+            metricsPending: false,
+            pdfCanvas: null,
+            pptxEl: null,
+            captureSize: row.captureSize,
+            referenceSize: row.referenceSize,
+            referenceLabel:
+              row.groundTruthKind === 'pdf' ? 'PDF (Ground Truth)' : 'PNG (Ground Truth)',
+            pngUrl: `/api/screenshot/pdf/${encodeURIComponent(label)}/${row.slideIdx}?${suffix}`,
+            pptxImageUrl: `/api/screenshot/html/${encodeURIComponent(label)}/${row.slideIdx}?${suffix}`,
+            textCoverage: null,
+            shapeCount: null,
+            modelWordCount: null,
+            pdfWordCount: null,
+            loadStructural,
+          };
+        });
+        const size = data.perSlide[0].captureSize;
+        renderHeight = Math.round((renderWidth * size.height) / size.width);
+        pageSelect.innerHTML = '<option value="all">All Slides</option>';
+        for (let i = 0; i < data.slideCount; i++) {
+          const option = document.createElement('option');
+          option.value = String(i);
+          option.textContent = `Slide ${i + 1}`;
+          pageSelect.append(option);
+        }
+        applyRequestedSlideFilter(data.slideCount);
+        currentSlideResults = results;
+        updateSummary();
+        renderSlideCards(results);
+        document.getElementById('evaluation-progress').textContent =
+          `Compared ${data.slideCount} / ${data.slideCount} slides`;
+        log('pass', 'Prepared comparison loaded');
+        return true;
+      }
+
       // -----------------------------------------------------------------------
       // Single file evaluate
       // -----------------------------------------------------------------------
       async function evaluateSelected(pdfBuf, pptxBuf) {
+        const selectedRequest = ++latestSelectedRequest;
+        await checkServer();
         if (pdfBuf && pptxBuf) {
           await evaluate(pdfBuf, pptxBuf, 'uploaded');
           return;
@@ -1828,6 +2083,20 @@
           return;
         }
         try {
+          if (serverAvailable && params.get('live') !== '1') {
+            const query = new URLSearchParams({ prepared_only: 'true' });
+            if (currentSource) query.set('source', currentSource);
+            const response = await fetch(`/api/evaluate/${encodeURIComponent(name)}?${query}`, {
+              method: 'POST',
+            });
+            if (selectedRequest !== latestSelectedRequest) return;
+            if (
+              response.ok &&
+              response.status !== 204 &&
+              (await showPreparedEvaluation(await response.json(), name))
+            )
+              return;
+          }
           const { pdfBuffer, pptxBuffer } = await fetchPair(name);
           await evaluate(pdfBuffer, pptxBuffer, name);
         } catch (e) {
@@ -1839,6 +2108,7 @@
       // Evaluate all files
       // -----------------------------------------------------------------------
       async function evaluateAll() {
+        await checkServer();
         clearLog();
         // log section auto-shows via has-content class when log() is called
         const testFiles = Array.from(fileSelect.options)
@@ -2037,7 +2307,8 @@
         logSection.classList.toggle('expanded');
       });
 
-      sourceSelect.addEventListener('change', () => {
+      sourceSelect.addEventListener('change', async () => {
+        ++latestEvaluationId;
         currentSource = sourceSelect.value;
         const url = new URL(location);
         if (currentSource) {
@@ -2049,8 +2320,7 @@
         // Re-fetch file list for the new source
         main.innerHTML = '';
         currentSlideResults = null;
-        populateFileSelect();
-        checkServer();
+        await Promise.all([populateFileSelect(), checkServer()]);
       });
 
       fileSearch.addEventListener('input', () => {

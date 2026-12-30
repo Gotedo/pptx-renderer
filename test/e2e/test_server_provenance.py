@@ -415,6 +415,7 @@ def test_cartesian_chart_evidence_is_attached_without_reclassifying_full_slide(
     monkeypatch.setattr(server, "_render_artifacts", lambda *_args: {})
     server._eval_cache.clear()
 
+    monkeypatch.setattr(server, "REPORTS_DIR", tmp_path / "reports")
     result = asyncio.run(server.evaluate_file("cartesian-chart"))
 
     assert result["perSlide"][0]["cartesianChart"] == chart_evidence

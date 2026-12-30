@@ -117,13 +117,14 @@ describe('renderTable', () => {
     expect(el.style.height).toBe('240px');
   });
 
-  it('creates inner table element with border-collapse', () => {
+  it('uses a separate border painting layer without CSS border spacing', () => {
     const el = renderTable(makeTable(), makeCtx());
     const table = el.querySelector('table')!;
     expect(table).not.toBeNull();
-    expect(table.style.borderCollapse).toBe('collapse');
+    expect(table.style.borderCollapse).toBe('separate');
+    expect(table.style.borderSpacing).toBe('0px');
     expect(table.style.width).toBe('100%');
-    expect(table.style.height).toBe('100%');
+    expect(table.style.height).toBe('auto');
     expect(table.style.tableLayout).toBe('fixed');
   });
 
@@ -397,7 +398,7 @@ describe('renderTable', () => {
     expect(td.style.borderBottom).not.toBe('');
   });
 
-  it('uses percentage row heights', () => {
+  it('uses independent row minimums scaled to the remapped table height', () => {
     const rows: TableRow[] = [
       {
         height: 100,
@@ -410,8 +411,8 @@ describe('renderTable', () => {
     ];
     const el = renderTable(makeTable({ columns: [400], rows }), makeCtx());
     const trs = el.querySelectorAll('tr');
-    expect(trs[0].style.height).toBe('25%');
-    expect(trs[1].style.height).toBe('75%');
+    expect(trs[0].style.height).toBe('50px');
+    expect(trs[1].style.height).toBe('150px');
   });
 
   describe('table style sections', () => {
@@ -859,7 +860,7 @@ describe('renderTable', () => {
       const el = renderTable(makeTable({ columns: [400], rows }), makeCtx());
       const paragraph = el.querySelector('td div') as HTMLElement;
 
-      expect(paragraph.style.lineHeight).toBe('1');
+      expect(paragraph.style.lineHeight).toBe('1.2');
     });
 
     it('preserves explicit table cell line spacing over the Office default', () => {

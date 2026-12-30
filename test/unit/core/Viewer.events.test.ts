@@ -131,6 +131,19 @@ describe('PptxViewer EventTarget', () => {
     expect(vi.mocked(mockRenderSlide).mock.calls.at(-1)?.[2]).toMatchObject({ fontFaces });
   });
 
+  it('preserves the selected metafile metrics in single, list and external-container rendering', async () => {
+    const viewer = new PptxViewer(document.createElement('div'), { metafileTextMetrics: 'gdi' });
+    viewer.load(makeMockPresentation());
+    const start = vi.mocked(mockRenderSlide).mock.calls.length;
+    await viewer.renderSlide(0);
+    await viewer.renderList({ strategy: 'eager' });
+    viewer.renderSlideToContainer(0, document.createElement('div'));
+    const calls = vi.mocked(mockRenderSlide).mock.calls.slice(start);
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    expect(calls.every((call) => call[2]?.metafileTextMetrics === 'gdi')).toBe(true);
+    viewer.destroy();
+  });
+
   it('supports removeEventListener', async () => {
     const container = document.createElement('div');
     const viewer = new PptxViewer(container);

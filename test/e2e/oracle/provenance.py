@@ -25,8 +25,8 @@ def _resolve_within(root: Path, relative_path: str, label: str) -> Path:
 
 
 @lru_cache(maxsize=512)
-def _sha256_file_for_stat(path_value: str, size: int, mtime_ns: int) -> str:
-    del size, mtime_ns
+def _sha256_file_for_stat(path_value: str, size: int, mtime_ns: int, ctime_ns: int, inode: int) -> str:
+    del size, mtime_ns, ctime_ns, inode
     digest = hashlib.sha256()
     with Path(path_value).open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -36,7 +36,9 @@ def _sha256_file_for_stat(path_value: str, size: int, mtime_ns: int) -> str:
 
 def _sha256_file(path: Path) -> str:
     stat = path.stat()
-    return _sha256_file_for_stat(str(path.resolve()), stat.st_size, stat.st_mtime_ns)
+    return _sha256_file_for_stat(
+        str(path.resolve()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino,
+    )
 
 
 def fingerprint_file(path: Path, project_root: Path) -> dict:

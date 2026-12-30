@@ -587,6 +587,34 @@ PPTX_E2E_BROWSER_CHANNEL=chrome \
 the corresponding `fontProfile` query parameter and passes those faces to `renderSlide()` before
 layout measurement.
 
+For a case-specific profile, add an ignored `testdata/cases/{case}/render-config.json`
+(or `testdata/windows-cases/{case}/render-config.json`):
+
+```json
+{
+  "version": 1,
+  "fontProfile": "font-profiles/local-office-fonts.json"
+}
+```
+
+The existing `e2e-compare.html?file={case}` page and the single-slide page resolve this profile
+through `/api/render-profile/{case}`. The API uses the same selection for scored screenshots and
+font provenance. An explicit `PPTX_E2E_FONT_PROFILE` takes precedence over the case configuration;
+cases without either setting retain host fonts. The single-slide page's explicit `fontProfile`
+query parameter still overrides automatic selection, and an empty value pins host fonts.
+Vite reloads the comparison page after source changes; use **Evaluate** to refresh manually.
+Saved review comments remain in the manual-review store.
+
+For static TrueType/OpenType advance-metric controls, set each profile face's
+`"loadAs": "bytes"`. This exposes the original metrics to the renderer without
+changing the licensed source files. Keep a capture with advance correction disabled
+and an enabled capture on the same profile when isolating a spacing change. The
+`generate_font_advance_controls.py` generator produces repeated-character DrawingML
+controls across fonts, sizes, weights, and shrinking text. Measure the direct native
+PNG output; text positions inside imported graphics and PDF diagnostics can follow
+different positioning rules. Include grouped, wrapped, clipped, anchored, and
+shared-font-lifecycle browser cases alongside the native controls.
+
 Every `/api/evaluate/{case}` response includes `provenance` with:
 
 - source PPTX and ground-truth kind, size, and SHA-256;
@@ -1009,3 +1037,421 @@ For behavior changes:
 - Add or update at least one relevant test.
 - Keep existing test suite green before opening PR.
 - For shape geometry changes, run the baseline evaluation on affected cases.
+
+## Oval Endpoint Native Controls
+
+The bounded oval matrix covers 0.75/2/6-point lines, all nine `w`/`len` pairs,
+head and tail markers, and a group resized to twice its child coordinate extent.
+Generate the source without changing an existing reference set:
+
+```bash
+test/e2e/.venv/bin/python3 test/e2e/scripts/generate_oval_marker_controls.py \
+  --output-dir docs/agent-tmp/oval-marker-controls
+```
+
+Export that source with installed PowerPoint, using the stable granted
+`test/e2e/testdata/oracle-runtime` staging directory and an exact presentation
+`full name`. Retain source, PNG/PDF, font/runtime and renderer provenance. The
+native vector dimensions are `2`, `3` and `5` times `max(line width, 2pt)` along
+each independent axis, centered at the endpoint. Group resizing preserves the
+authored line and marker sizes. Compare local foreground overlap as well as
+full-slide SSIM: inherited theme shadows and mostly empty slides can obscure
+endpoint regressions. This diagnostic matrix does not promote capability rank.
+
+Regression checks are `ShapeRenderer.ovalMarkers.test.ts` and
+`test/browser/oval-markers.spec.ts`; browser checks cover ordinary/rotated shapes
+and resized parent groups with actual pixel assertions.
+
+## Shrinking Autofit Glyph Controls
+
+Generate the bounded point-size and multiline controls without font installation:
+
+```bash
+test/e2e/.venv/bin/python3 test/e2e/scripts/generate_autofit_glyph_controls.py \
+  --output-dir docs/agent-tmp/autofit-glyph-controls
+```
+
+Export with installed PowerPoint and retain independent PNG/PDF provenance. The
+matrix contains 100/55/92.5-percent scales across eight source sizes, plus multiline
+cases with and without line-spacing reduction. The verified implementation lane
+rounds shrinking base glyph sizes of at least one point to whole points while
+retaining fractional paragraph sizing. Unscaled/growing text, explicit zero,
+sub-point text, superscript reduction and invisible paragraph-end sizing retain
+existing behavior. The 100-percent fractional cases remain diagnostic rather than
+a complete quantization claim. Do not promote average SSIM gains if any affected
+slide regresses.
+
+`TextRenderer.autofitRounding.test.ts` covers the native shrinking-size matrix,
+inherited scale and local resets, bullets, and opt-outs.
+`test/browser/autofit-glyph-rounding.spec.ts` verifies wrapping, clipping, soft
+breaks, multiple paragraphs and resized parent groups in the real shape container.
+
+## Table Grid Native Controls
+
+Generate the diagnostic row-growth, merged-border and preset-dash matrix:
+
+```bash
+test/e2e/.venv/bin/python3 test/e2e/scripts/generate_table_grid_controls.py \
+  --output-dir docs/agent-tmp/table-grid-controls
+```
+
+Export with installed PowerPoint and retain source, PNG/PDF, fonts and browser
+provenance. Compare each control's bounds and border foreground, including
+transparent paint, width conflicts, horizontal/vertical merges and all preset
+dash patterns with flat, round and square caps. These controls remain
+`observation-only`; their count does not promote capability rank.
+
+Table borders paint on grid centerlines independently of cell padding. Each row
+retains its authored minimum when another row grows to accommodate text. The
+native round-cap patterns shorten painted runs and extend gaps to preserve dot
+size. `TableBorders.test.ts` and `TableRenderer.gridLayout.test.ts` cover edge
+resolution and layout; `test/browser/table-grid.spec.ts` verifies actual border
+pixels, resized groups, rotation and awaiting `ready` before mounting.
+
+## Paragraph Edge Native Controls
+
+```bash
+test/e2e/.venv/bin/python3 test/e2e/scripts/generate_paragraph_edge_controls.py \
+  --output-dir docs/agent-tmp/paragraph-edge-controls
+```
+
+This diagnostic matrix pairs top/bottom anchors, `spcFirstLastPara` opt-outs,
+soft breaks and separate paragraphs in Arial and Avenir Next LT Pro. Export with
+installed PowerPoint and retain independent PNG/PDF provenance. The renderer
+applies its existing percentage-line unit to trailing-edge leading even without
+explicit host font-metric overrides. Absolute/compact spacing and vertical text
+retain their existing behavior. Native baseline and raster differences remain;
+this is not a claim of exact font metrics for either font.
+
+`TextRenderer.paragraphEdges.test.ts` covers fallback and delayed font-load failure,
+and `test/browser/paragraph-edges.spec.ts` checks anchored placement and parent
+groups in the real shape container. Keep native CJK cases 0040–0051 together when
+validating percentage spacing changes.
+
+## Compact Autofit Strut Native Controls
+
+```bash
+test/e2e/.venv/bin/python3 test/e2e/scripts/generate_compact_autofit_controls.py \
+  --output-dir docs/agent-tmp/compact-autofit-controls
+```
+
+The sixteen diagnostic controls distinguish shrinking, reduced line spacing below
+one Office line from spacious spacing. They pair Arial/Avenir, 100/55-percent
+font scales, 110/150-percent spacing and auto/base alignment, with explicit
+paragraph, soft-break and end-marker font properties. Retain native PNG/PDF and
+runtime provenance. The verified compact controls use the quantized visible font
+as their paragraph strut; the spacious and unscaled controls preserve their input.
+
+The implementation requires uniform visible run metrics. Mixed fonts, weights,
+sizes, baseline shifts, symbols and styled breaks preserve the existing cascade,
+as do invisible paragraphs, vertical/table text and explicit host metric overrides.
+`TextRenderer.compactAutofit.test.ts` covers those boundaries, and
+`test/browser/compact-autofit.spec.ts` checks ordinary/resized-group containers,
+soft breaks, mixed runs, clipping and glyph widths. Keep the existing glyph-size
+and paragraph-edge checks alongside this matrix. These controls remain
+`observation-only` and do not establish universal font-metric parity.
+
+## Review Controls: Hanging Lists, Hyperlinks and Legacy Kerning
+
+The following observation-only generators reproduce the review controls without
+including user decks or licensed fonts. Each accepts an optional output directory
+and refuses to overwrite an existing source presentation:
+
+- `test/e2e/scripts/generate_hanging_indent_controls.py`: 16 numbered/character
+  bullet cases, including an indent wider than the left margin, wrapping, and
+  centered paragraphs. The first-line gutter and continuation margin are separate.
+- `test/e2e/scripts/generate_hyperlink_underline_controls.py`: internal/external
+  text links, ordinary text, and shape-only links with single/disabled text
+  underlining. PowerPoint retains a separate underline on valid text hyperlinks.
+- `test/e2e/scripts/generate_legacy_kerning_controls.py`: 16 regular/bold/italic
+  font cases, two point sizes, zero/positive kerning thresholds, and an unaffected
+  font. Export with the project native PowerPoint workflow before comparing.
+
+`test/e2e/scripts/generate_legacy_kerning_fixture.py` regenerates the synthetic
+rectangular-glyph font used by the unit/browser tests. Its duplicate pair reproduces
+Chrome dropping legacy kerning. It contains no third-party font outlines.
+
+The font compatibility path accepts only identical duplicate pairs in one ordinary
+horizontal format-0 kern table with empty GPOS features/lookups. It encodes those
+same pairs in GPOS. Conflicting pairs, active positioning rules and other kern
+formats remain unchanged. Embedded-font byte/time limits still apply after
+preparation. Configured font bytes use the same preparation; CSS font sources
+retain their existing loading behavior.
+
+A local test font-profile face may opt into byte loading using `"loadAs": "bytes"`
+(default `"css"`). This feeds original local font bytes through the library's
+configured-font path. Retain both profile and original-font hashes in evaluation
+provenance; do not commit licensed font binaries or use modified native slide
+images as references.
+
+Focused checks:
+
+```bash
+pnpm exec vitest run test/unit/utils/legacyKerning.test.ts \
+  test/unit/renderer/ConfiguredFontLoader.test.ts \
+  test/unit/renderer/EmbeddedFontLoader.test.ts \
+  test/unit/renderer/TextRenderer.bulletMetrics.test.ts \
+  test/unit/renderer/TextRenderer.hyperlinkUnderline.test.ts \
+  test/unit/renderer/ShapeRenderer.customPathPaint.test.ts \
+  test/unit/shapes/customGeometry.test.ts test/unit/pages/fontProfile.test.ts
+PLAYWRIGHT_CHANNEL=chrome pnpm exec playwright test \
+  --config test/browser/playwright.config.ts --workers=1 \
+  test/browser/legacy-kerning.spec.ts test/browser/hanging-bullet-gutter.spec.ts \
+  test/browser/internal-link-style.spec.ts test/browser/custom-path-paint.spec.ts
+```
+
+Custom paths must retain independent fill/stroke flags. The brace control uses a
+closed `stroke="0"` contour and a distinct open `fill="none"` outline. Test both
+ordinary combined contours and separate contours, including grouped/rotated
+browser painting. Do not stroke the closed fill contour to approximate the outline.
+
+## Spacious Circle-Bullet Baselines
+
+`test/e2e/scripts/generate_spaced_bullet_controls.py [output-directory]` generates
+16 observation-only PowerPoint controls across four fonts, explicit 200%/300%
+spacing, and grow-to-fit/fixed-size text. Export native PNGs before comparison.
+
+The renderer uses the verified native line cell only for unscaled Latin text with
+uniform font metrics, direct paragraph percentage spacing from 200% through 300%,
+`wrap="square"`, a circle bullet, and an explicit non-theme bullet font. Other
+spacing, fit and font-lifecycle lanes retain their existing behavior. Text and
+bullet fonts get independent baseline measurements; CSS can round a baseline
+differently from Canvas. Temporary isolated probes preserve parent transforms and
+are removed immediately. Zero/sub-point text, trailing styled breaks, mixed fonts,
+vertical/CJK/table text, explicit metric overrides, and embedded-font
+families remain outside this lane.
+
+Run `test/unit/renderer/TextRenderer.spacedBullets.test.ts` and
+`test/browser/spaced-bullets.spec.ts`. Browser coverage includes wrapping, clipping,
+parent groups, fixed/growing text boxes, and normAutofit/nowrap inverse cases.
+
+## Default Tab Grid
+
+`test/e2e/scripts/generate_default_tab_controls.py [output-directory]` creates
+16 observation-only controls across Arial/Trebuchet, near/far default stops,
+single/repeated tabs, and combined/separate text runs. Export directly through
+PowerPoint before comparing. CSS advances past a stop when the remaining gap is
+less than half a space; the native control uses that stop. Horizontal left-aligned
+LTR default tabs therefore use the measured tab layout already used by explicit
+stops. Keep RTL, centered/right-aligned and unverified vertical defaults on their
+existing path.
+
+Use fractional computed paragraph dimensions when deriving the parent scale.
+Integer `offsetWidth` can put a cursor just before a stop it already reached,
+collapsing subsequent tabs in a fractional or scaled text box. Run
+`test/unit/renderer/TextRenderer.test.ts`, `test/browser/default-tab-grid.spec.ts`,
+and the existing explicit-tab cases in `test/browser/text-line-break.spec.ts`.
+The browser matrix includes fixed, growing and shrinking containers, clipping,
+fractional widths, grouped scaling, and a far-stop inverse case.
+
+## Explicit Percentage Line Cells
+
+`test/e2e/scripts/generate_explicit_line_controls.py [output-directory]` creates
+16 observation-only native controls with direct 110%/150% spacing, multiple
+paragraphs and soft breaks, Arial/Avenir fonts, mixed regular/bold/italic runs,
+and first/last-paragraph spacing enabled/disabled. Keep inherited/default spacing
+separate: matching percentage values alone do not establish identical native
+layout semantics.
+
+The fixed-size Latin paragraph lane uses the native 1.2em line cell and its
+alphabetic baseline only after all used font variants have matching measured
+bounds. Preserve growing/shrinking text, embedded-font lifecycle, metric
+overrides, vertical/CJK/table text, mixed sizes/families, baseline shifts, math,
+symbols, and trailing styled breaks. Explicitly reset every run's weight/style
+when its paragraph strut uses a different variant.
+
+Run `test/unit/renderer/TextRenderer.explicitLineCell.test.ts` and
+`test/browser/explicit-line-cell.spec.ts`. Browser coverage includes host-font
+changes after readiness, mixed font variants, grouping, clipping, wrapping and
+fixed/growing/shrinking containers. `FontLineCell.ts` provides the shared,
+isolated CSS-baseline measurement used by this lane and spacious bullets; keep
+`test/browser/spaced-bullets.spec.ts` in its regression set.
+
+### Unscaled fitting extension and numbered lists
+
+The percentage-cell lane also covers unscaled grow-to-fit and normal-autofit
+paragraphs with direct spacing above 100% through 150%. Subtract authored
+`lnSpcReduction` before choosing the cell. Shrinking glyphs, inherited/default
+percentage values, compact spacing, and highlighted autofit text retain their
+separate paths. Native controls reject rounding every expanded baseline or line
+cell upward to a whole pixel.
+
+`test/e2e/scripts/generate_unscaled_line_controls.py [output-directory]` creates
+32 observation-only controls across 20/32pt Arial/Avenir Light, fixed/normal fit,
+100%/110% spacing and highlighted/plain text. Keep DrawingML highlight children
+before font children in `rPr`: PowerPoint may ignore out-of-order highlight XML,
+which would invalidate its use as a highlight reference.
+
+`test/e2e/scripts/generate_default_number_controls.py [output-directory]` creates
+16 observation-only controls across Arial/Avenir Light, 19/28pt text, paragraph
+spacing and fixed/growing containers. The default numbered-list lane owns its
+source font strut and marker weight, independently of the host UI font. Explicit
+line spacing, normal autofit, mixed font bounds, embedded fonts and metric
+overrides keep their existing lanes. These controls establish improvements,
+not a claim that every control has reached 0.99 SSIM.
+
+Run `test/unit/renderer/TextRenderer.defaultNumberCell.test.ts`,
+`test/unit/renderer/TextRenderer.explicitLineCell.test.ts`, and their browser
+counterparts `default-number-cell.spec.ts` and `explicit-line-cell.spec.ts`.
+Wait for scheduled autofit frames before measuring host-font changes, and convert
+physical baseline measurements back through group/autofit scale. Retain the
+spacious-bullet and native CJK 0040–0051 regression checks.
+
+### Default body paragraph line cells
+
+`test/e2e/scripts/generate_default_paragraph_controls.py [output-directory]`
+creates 48 observation-only controls across Arial, Avenir Light, Segoe UI and
+Trebuchet; 20/32pt text; fixed/growing/normal-autofit containers; plain/circle
+paragraphs; mixed weights, paragraph spacing and a soft break. Export native PNGs
+before comparing. Diagnostic PDFs can establish vector geometry but do not prove
+identical PNG rasterization or pixel snapping.
+
+Default unscaled Latin body paragraphs own their source font strut and a 1.2em
+line cell. Their native baseline is bounded by both 80% of that cell and the
+measured font ascent proportion. Keep titles/metadata, authored or inherited line
+spacing, shrinking/reduced text, embedded fonts, mixed font bounds and separate
+metric/vertical/table lanes unchanged. Numbered markers retain their own verified
+default lane. Circle markers remain regular; centered zero-height SVG gutters
+shift from the paragraph baseline instead of acquiring a second font line cell.
+
+Run `test/unit/renderer/TextRenderer.defaultBodyCell.test.ts` and
+`test/browser/default-body-cell.spec.ts` with the existing default-number,
+explicit-percentage and spacious-bullet checks. The 54 browser cases include
+group scaling, wrapping, clipping, three fit modes, late host-font changes and
+centered circle markers with a different font and size. Keep first-frame
+measurements after scheduled autofit has settled. The 48 native controls prove
+improvements or preservation; some still remain below 0.99 SSIM.
+
+### Authored underline paint
+
+Horizontal authored underlines use continuous paint and the font's underline
+position/thickness. Hyperlink underlines keep their separate PowerPoint behavior;
+vertical text retains its existing placement. Compare ordinary, inherited,
+hyperlinked, absent, and strike-only decorations separately. The tracked
+`generate_hyperlink_underline_controls.py` generator includes plain and shape-link
+controls as well as run-level links. Keep real-font native controls alongside the
+synthetic descender fixture in `authored-underlines.spec.ts`; it checks continuous
+paint, unchanged layout, inherited host offsets, shrinking, groups, wrapping, and
+clipping. Font metrics improve most measured native underline controls, but this
+does not establish complete text or hyperlink parity.
+
+The [CSS underline-position rules](https://www.w3.org/TR/css-text-decor-4/#underline-offset-origin)
+and [OpenType post metrics](https://learn.microsoft.com/en-us/typography/opentype/spec/post)
+define the relevant metric origins. The OpenType underline position refers to the
+top of the line; it must not be confused with the PostScript center-line definition.
+
+### PowerPoint Mac EMF current-position observations
+
+`generate_emf_current_position_controls.py` creates 36 independent picture
+observations on five slides. Export directly through the installed PowerPoint:
+the matrix varies `TA_UPDATECP`, left/right/center and top/bottom/baseline alignment,
+explicit or absent Dx, clipping/opaque rectangles, MoveTo/LineTo/PolylineTo, and
+SaveDC/RestoreDC.
+Each picture has consecutive red/blue calls so CP updates can be distinguished
+from ordinary text placement. Keep each case in its own EMF; a shared picture
+allows off-cell text from an adjacent case to contaminate the observation.
+
+PowerPoint Mac 16.118.1 adds CP to the reference coordinates in these horizontal
+Unicode controls. Explicit Dx advances CP even for centered text; absent Dx leaves
+it stationary. Glyph painting uses natural font spacing even when explicit Dx is
+present. The generator's `--font-spacing` variant observes five font families,
+two sizes, regular/bold weights, and explicit/absent Dx in 40 cases; all 20 native
+glyph-raster pairs are pixel-identical. This differs from the ordinary
+[Windows GDI alignment contract](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-settextalign).
+The explicit `metafileTextMetrics: 'powerpoint-mac'` mode reproduces the observed
+coordinates by rewriting absolute calls and requesting natural glyph advances.
+It retains text and clip rectangles, and retains the authored Dx buffer for CP
+updates. The default Office and GDI modes retain their existing behavior.
+Unresolved operations, rotated fonts, vertical Dx/Dy, malformed data and coordinate
+overflow keep their existing playback. This is bounded compatibility, not a claim
+of full native EMF parity.
+
+An ignored native font profile may include `"metafileTextMetrics": "powerpoint-mac"`
+to select the same mode in the comparison page and scoring captures. The profile
+hash versions that choice with the comparison artifacts. Unit coverage checks
+coordinate/state/payload preservation and inverse cases; the browser matrix uses
+own rectangular glyphs to check pixels through grouped, cropped and lazy pictures.
+
+### Native Mac EMF bounds and rectangular clip coverage
+
+`generate_emf_clip_controls.py` creates independent PATCOPY, rectangle and text
+observations with/without clipping, in GDI-only and dual EMF streams (24 cases).
+`--mapping` adds 27 cases at half, unit and double logical-to-device scale;
+`--origins` adds 16 cases with positive/negative bounds and nonzero physical frame
+origins. Export native PNGs and diagnostic PDFs through the exact staged
+presentation. Keep the generated binary corpus ignored and observation-only.
+
+The native geometry follows exclusive header bounds while the decoder's viewport
+uses inclusive bounds. The Mac mode compensates viewport width/height while
+preserving the physical frame origin and the decoder's coordinate scale. The
+native PATCOPY PDF rectangles in these controls match that model within 0.0045pt.
+Native PNG rectangular clip regions cover every intersected picture-layout pixel;
+round their left/top outward down and right/bottom outward up. This follows the
+native observations rather than changing the ordinary
+[EMF logical clipping contract](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-emf/13cd0c98-d4e9-4ca7-a79d-58055bf45c79).
+
+Recognize only a decoder-generated, single rectangular clip contour. Preserve
+other path topologies, transformed clips and object-bounding-box coordinates.
+The Mac SVG cache includes the full source-picture layout extent before srcRect
+cropping, including stretch fillRect sizing. Office/GDI output keeps the existing
+geometry and cache identity. Tests cover pixel coverage through source/built
+renderers, eager/lazy media, grouping and cropping, and reuse at equivalent source
+picture sizes. Native foreground overlap improves or remains equal across these
+controls, but some ordinary rectangle edge-antialiasing SSIM differences remain;
+this does not establish universal native parity.
+
+### Prepared review comparisons
+
+The E2E API prepares representative presentation cases in the background while it
+is running. It watches PPTX files, native references, renderer/page code, font
+profiles and local fonts, waits two seconds for edits to settle, and evaluates one
+case at a time. Cases containing `oracle-` are only watched after an explicit
+comparison request, so starting the server does not launch the generated corpus.
+`GET /api/review-readiness/{case}` reports whether the current inputs are ready.
+
+Use `PPTX_E2E_PREWARM_FILES` to restrict automatic preparation to exact case stems
+from the document selector. Multiple names are comma-separated:
+
+```bash
+PPTX_E2E_PREWARM_FILES=teach-music-2026-projector pnpm dev:e2e
+# Or: PPTX_E2E_PREWARM_FILES=teach-music-2026-projector,biotherm-brand-logo-2021
+```
+
+Unset or blank keeps the default discovery of all representative documents plus
+explicitly watched oracle cases. An explicit name can also select an oracle case
+without first opening it. The restriction applies to both discovered and watched
+cases, across default and Windows sources, before checking their versions.
+Manual evaluations and cached artifacts remain available for excluded documents;
+their readiness response has `backgroundEnabled: false` and `status: "manual"`.
+Restart the API after changing this environment variable.
+
+A prepared evaluation is reused when its input hashes, renderer content, font
+profile, browser version, capture settings and evaluation implementation match.
+The exact original/rendered raster pair also has a persistent cache of its metrics,
+screenshots and diff heatmap. Unchanged pages reuse that comparison even when
+another page changes. Versioned diff URLs remain stable across review sessions;
+changing either image produces a new URL. Missing or corrupt artifacts are
+regenerated, and a source change during evaluation prevents publishing a mixed
+version. Network-linked media keeps fresh captures because it has no local content
+version to watch.
+
+The ignored cache lives under `test/e2e/reports/comparison-cache/` and survives API
+restarts. `PPTX_E2E_COMPARISON_CACHE_MB` bounds its raster storage (default 1024 MB);
+old entries are evicted as needed. Set `PPTX_E2E_PREWARM=0` to disable background
+preparation while retaining caching for explicit evaluations. Cached artifacts are
+review evidence, not updates to baselines or manual verdicts.
+
+Focused verification:
+
+```bash
+cd test/e2e
+.venv/bin/python -m pytest test_comparison_cache.py test_review_preparation.py test_server_comparison_cache.py
+```
+
+A ready comparison opens using the cached reference, rendered screenshot and diff,
+without downloading or rendering the presentation again. Structural diagnostics
+load on demand when a slide's Diagnostics panel is opened. Add `live=1` to the
+comparison URL to use the full interactive HTML/PDF preview path. A missing cache
+keeps the existing live preview and progressive evaluation behavior. The API's
+`prepared_only=true` evaluation query returns 204 on a cache miss and never starts
+another capture or waits for an in-progress preparation job.

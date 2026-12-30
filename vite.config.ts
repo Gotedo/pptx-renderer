@@ -100,7 +100,11 @@ export default defineConfig({
     },
     rollupOptions: {
       external: (id) =>
-        id === 'echarts' || id.startsWith('echarts/') || id === 'jszip' || id === 'pdfjs-dist',
+        id === 'echarts' ||
+        id.startsWith('echarts/') ||
+        id === 'jszip' ||
+        id === 'pdfjs-dist' ||
+        id === 'emf-converter',
       output: {
         globals: { echarts: 'echarts', jszip: 'JSZip', 'pdfjs-dist': 'pdfjsLib' },
       },

@@ -62,6 +62,7 @@ describe('browser distribution contract', () => {
     expect((isExternal as (id: string) => boolean)('echarts/charts')).toBe(true);
     expect((isExternal as (id: string) => boolean)('jszip')).toBe(true);
     expect((isExternal as (id: string) => boolean)('pdfjs-dist')).toBe(true);
+    expect((isExternal as (id: string) => boolean)('emf-converter')).toBe(true);
     expect(browserConfig.build?.rollupOptions?.external).toEqual(['pdfjs-dist']);
   });
 
@@ -76,6 +77,17 @@ describe('browser distribution contract', () => {
     expect(readText('licenses/mtx-decompressor-MPL-2.0.txt')).toContain(
       'Mozilla Public License Version 2.0',
     );
+  });
+
+  it('publishes the pinned vector decoder license and bundled-component notices', () => {
+    expect(
+      readJson<{ dependencies: Record<string, string> }>('package.json').dependencies[
+        'emf-converter'
+      ],
+    ).toBe('5.0.21');
+    expect(readText('THIRD_PARTY_NOTICES.md')).toContain('emf-converter 5.0.21');
+    expect(readText('licenses/emf-converter-Apache-2.0.txt')).toContain('Apache License');
+    expect(readText('licenses/emf-converter-THIRD_PARTY_NOTICES.txt')).toContain('jpeg-js');
   });
 
   it('uses the tree-shakeable ECharts runtime with every supported chart type registered', () => {

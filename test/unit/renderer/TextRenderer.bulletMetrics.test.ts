@@ -6,6 +6,30 @@ import { createMockRenderContext } from '../helpers/mockContext';
 
 describe('bullet line metrics', () => {
   it.each([
+    { margin: 342900, indent: -914400, left: 0, width: 96 },
+    { margin: 0, indent: -914400, left: 0, width: 96 },
+    { margin: 342900, indent: -228600, left: 12, width: 24 },
+  ])('preserves the complete hanging-number gutter: %j', ({ margin, indent, left, width }) => {
+    const shape = parseShapeNode(
+      parseXml(
+        `<p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:nvSpPr><p:cNvPr id="1" name="Hanging number"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr marL="${margin}" indent="${indent}"><a:buAutoNum type="arabicParenR"/></a:pPr><a:r><a:rPr sz="2000"/><a:t>Body</a:t></a:r></a:p></p:txBody></p:sp>`,
+      ),
+    );
+    const container = document.createElement('div');
+    renderTextBody(shape.textBody!, undefined, createMockRenderContext(), container);
+    const paragraph = container.firstElementChild as HTMLElement;
+    const marker = paragraph.querySelector('span')!;
+    expect(marker.textContent).toBe('1) ');
+    expect(marker.style.position).toBe('absolute');
+    expect(parseFloat(marker.style.left)).toBe(left);
+    expect(parseFloat(marker.style.width)).toBe(width);
+    expect(parseFloat(paragraph.style.paddingLeft)).toBe(margin / 9525);
+    expect(parseFloat(paragraph.style.textIndent)).toBe(
+      Math.max(0, -margin / 9525 - indent / 9525),
+    );
+    expect(marker.style.textIndent).toBe('0px');
+  });
+  it.each([
     { alignment: 'ctr', hanging: true, vertical: false, isolate: true },
     { alignment: 'r', hanging: true, vertical: false, isolate: true },
     { alignment: 'l', hanging: false, vertical: false, isolate: false },

@@ -92,3 +92,44 @@ export function bitmapEmf(): Uint8Array {
   data[start + 122] = 255;
   return data;
 }
+
+/** Synthetic vector-only EMF: red left half, blue right half; no licensed assets. */
+export function vectorRectangleEmf(): Uint8Array {
+  const records: Uint8Array[] = [];
+  const record = (type: number, values: number[]) => {
+    const bytes = new Uint8Array(8 + values.length * 4),
+      view = new DataView(bytes.buffer);
+    view.setUint32(0, type, true);
+    view.setUint32(4, bytes.length, true);
+    values.forEach((value, i) => view.setUint32(8 + i * 4, value, true));
+    records.push(bytes);
+  };
+  record(39, [1, 0, 0x0000ff, 0]);
+  record(39, [2, 0, 0xff0000, 0]);
+  record(37, [0x80000008]); // NULL_PEN
+  record(37, [1]);
+  record(43, [0, 0, 50, 100]);
+  record(37, [2]);
+  record(43, [50, 0, 100, 100]);
+  record(14, [0, 0, 20]);
+  const bytes = new Uint8Array(108 + records.reduce((sum, value) => sum + value.length, 0));
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, 1, true);
+  view.setUint32(4, 108, true);
+  view.setInt32(16, 99, true);
+  view.setInt32(20, 99, true);
+  view.setInt32(32, 2646, true);
+  view.setInt32(36, 2646, true);
+  view.setUint32(40, 0x464d4520, true);
+  view.setUint32(44, 0x10000, true);
+  view.setUint32(48, bytes.length, true);
+  view.setUint32(52, records.length + 1, true);
+  view.setUint16(56, 3, true);
+  [960, 960, 254, 254].forEach((value, i) => view.setInt32(72 + i * 4, value, true));
+  let offset = 108;
+  for (const value of records) {
+    bytes.set(value, offset);
+    offset += value.length;
+  }
+  return bytes;
+}

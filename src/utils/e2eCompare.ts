@@ -29,10 +29,12 @@ export interface SlideVisualMetricFields {
   colorHistCorr: number | null;
   needsReview: boolean | null;
   hasDiff: boolean;
+  diffVersion?: string | null;
   cartesianChart?: CartesianChartEvidence | null;
 }
 
 export interface ServerPerSlideMetrics {
+  diffVersion?: string | null;
   slideIdx: number;
   hidden?: boolean;
   ssim?: number | null;
@@ -107,7 +109,7 @@ export function resolveComparePanelState(
     return {
       truth: true,
       render: true,
-      diff: hasDiff,
+      diff: true,
       compact: false,
       expanded: false,
       fallback: false,
@@ -168,6 +170,7 @@ export function mergeServerMetricsIntoSlides<T extends MergeableSlide>(
         colorHistCorr: null,
         needsReview: null,
         hasDiff: false,
+        diffVersion: null,
         cartesianChart: null,
       };
     }
@@ -182,6 +185,7 @@ export function mergeServerMetricsIntoSlides<T extends MergeableSlide>(
         colorHistCorr: null,
         needsReview: null,
         hasDiff: false,
+        diffVersion: null,
         cartesianChart: null,
       };
     }
@@ -196,6 +200,21 @@ export function mergeServerMetricsIntoSlides<T extends MergeableSlide>(
       needsReview: typeof metrics.needsReview === 'boolean' ? metrics.needsReview : null,
       cartesianChart: metrics.cartesianChart || null,
       hasDiff: true,
+      diffVersion: metrics.diffVersion ?? null,
     };
   });
+}
+
+/** A stable URL for the exact original/rendered raster pair, across evaluations. */
+export function comparisonDiffUrl(
+  testFile: string,
+  slide: number,
+  source?: string,
+  version?: string | null,
+): string {
+  const query = new URLSearchParams();
+  if (source) query.set('source', source);
+  if (version && /^[a-f0-9]{64}$/.test(version)) query.set('v', version);
+  const suffix = query.toString();
+  return `/api/diff/${encodeURIComponent(testFile)}/${slide}${suffix ? `?${suffix}` : ''}`;
 }
