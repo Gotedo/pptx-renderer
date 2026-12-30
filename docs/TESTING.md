@@ -1450,6 +1450,30 @@ through grouped, cropped, and lazy pictures. Native observations currently impro
 61 of 63 control crops without SSIM or foreground-overlap declines; this is bounded
 evidence, not a claim of universal EMF text parity.
 
+### Basic axis-line paint origins
+
+`generate_axis_line_controls.py output-directory` creates 80 observation-only
+native controls across horizontal/vertical lines, fractional positions, widths
+from 2/3px to 8px, caps, dashes, opacity, near-axis/diagonal geometry, rotations,
+and scaled/flipped parents. Export direct PowerPoint PNGs and diagnostic PDFs.
+The authored paths use the extent's zero axis; see the
+[DrawingML line definitions](https://github.com/LibreOffice/core/blob/master/oox/source/drawingml/customshapes/presetShapeDefinitions.xml#L12157).
+
+The renderer's minimum 1px SVG viewport retains the established half-pixel paint
+origin for thin, fractional and odd strokes. Native even whole-pixel axis strokes
+use the zero axis. Preserve segment direction when correcting this offset so
+flipped dash phases stay ordered. Keep arrow insets, gradient/pattern strokes,
+effects, projected scenes, rotations and non-basic connectors in their existing
+lanes. The rule changes paint coordinates, not the preset API's minimum viewport
+contract, and does not turn off antialiasing on arbitrary SVG paths.
+
+Run `ShapeRenderer.axisLinePaint.test.ts`, the existing shape/preset unit tests,
+and `axis-line-paint.spec.ts`. Browser pixels cover source/built renderers,
+odd/even widths, DPR 1/2, and transformed parents. Native controls show 31 SSIM
+and foreground-overlap gains with 49 unchanged cases and no declines. A blanket
+zero-origin or crisp-edges rule fails thin/odd controls and must not replace this
+bounded behavior. These observations do not establish universal raster parity.
+
 ### Prepared review comparisons
 
 The E2E API prepares representative presentation cases in the background while it

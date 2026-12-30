@@ -2413,6 +2413,40 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
       if (isLineLike && (effectiveHeadEnd || effectiveTailEnd) && effectiveStrokeWidth <= 0) {
         effectiveStrokeWidth = 1; // so connector line and arrows both show (e.g. slide 24)
       }
+      // The minimum 1px viewport centers thin/odd strokes at half a pixel.
+      // Native controls put even whole-pixel axis strokes on their authored
+      // zero axis instead. Preserve segment order so flipped dash phases agree.
+      const parentIsAxisAligned =
+        !ctx.parentToSlide ||
+        (Math.abs(ctx.parentToSlide[1]) < 1e-9 && Math.abs(ctx.parentToSlide[2]) < 1e-9);
+      if (
+        ['line', 'lineinv', 'straightconnector1'].includes(presetKey) &&
+        ((w === 0 && h > 0) || (h === 0 && w > 0)) &&
+        Number.isInteger(effectiveStrokeWidth) &&
+        effectiveStrokeWidth > 0 &&
+        effectiveStrokeWidth % 2 === 0 &&
+        node.rotation === 0 &&
+        parentIsAxisAligned &&
+        !node.shape3d &&
+        !ctx.groupAncestorHas3dScene &&
+        !gradientStroke &&
+        !effectiveLine?.child('pattFill').exists() &&
+        !effectiveHeadEnd &&
+        !effectiveTailEnd &&
+        spPr.child('effectLst').allChildren().length === 0 &&
+        !spPr.child('effectDag').exists()
+      ) {
+        const segment = parseSimpleMoveLinePathData(pathD);
+        if (segment) {
+          const { start, end } = segment;
+          if (w === 0 && start.x === end.x && Math.abs(start.x) === 0.5) {
+            pathD = `M0,${start.y} L0,${end.y}`;
+          } else if (h === 0 && start.y === end.y && Math.abs(start.y) === 0.5) {
+            pathD = `M${start.x},0 L${end.x},0`;
+          }
+          path.setAttribute('d', pathD);
+        }
+      }
       const effectiveStrokeLinecap =
         isLineLike && (effectiveHeadEnd || effectiveTailEnd) ? 'butt' : strokeLinecap;
       if (isLineLike && (effectiveHeadEnd || effectiveTailEnd) && effectiveStrokeWidth > 0) {
