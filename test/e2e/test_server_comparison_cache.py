@@ -3,6 +3,7 @@ import json
 from zipfile import ZipFile
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -153,3 +154,37 @@ def test_preserved_mtime_and_size_cannot_reuse_an_older_content_hash(tmp_path):
     os.utime(path,ns=(previous.st_atime_ns,previous.st_mtime_ns))
     assert path.stat().st_size==previous.st_size
     assert fingerprint_file(path,tmp_path)['sha256']!=first['sha256']
+
+
+@pytest.mark.parametrize('changed', [('revision-one', False), ('revision-two', False), ('revision-two', True)])
+def test_git_metadata_alone_keeps_prepared_rasters_available(tmp_path, monkeypatch, changed):
+    _, code, _, _, calls, _ = setup_case(tmp_path, monkeypatch)
+    original_provenance = server.collect_evaluation_provenance
+    git_state = ['revision-one', True]
+
+    def provenance(**kwargs):
+        return original_provenance(**kwargs, renderer_revision=git_state[0], renderer_dirty=git_state[1])
+
+    monkeypatch.setattr(server, 'collect_evaluation_provenance', provenance)
+
+    async def run():
+        first = await server.evaluate_file('sample', None)
+        git_state[:] = changed
+        # Commits and unrelated working-tree changes do not alter renderer bytes.
+        second = await server.evaluate_file('sample', None, prepared_only=True)
+        assert isinstance(second, dict), 'prepared cache must remain available after committing'
+        assert second['cache']['hit'] and second['cache']['version'] == first['cache']['version']
+        assert calls == [0, 1]
+        # Provenance describes the capture that produced these actual images.
+        assert second['provenance']['renderer']['revision'] == 'revision-one'
+        assert second['provenance']['renderer']['dirty'] is True
+        assert second['provenance']['renderer']['content'] == first['provenance']['renderer']['content']
+        code.write_text('changed-renderer-bytes')
+        miss = await server.evaluate_file('sample', None, prepared_only=True)
+        assert miss.status_code == 204 and calls == [0, 1]
+        third = await server.evaluate_file('sample', None)
+        assert not third['cache']['hit'] and calls == [0, 1, 0, 1]
+        assert third['provenance']['renderer']['revision'] == changed[0]
+        assert third['provenance']['renderer']['dirty'] == changed[1]
+
+    asyncio.run(run())

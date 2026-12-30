@@ -1461,6 +1461,13 @@ regenerated, and a source change during evaluation prevents publishing a mixed
 version. Network-linked media keeps fresh captures because it has no local content
 version to watch.
 
+A commit or unrelated working-tree status change keeps a prepared comparison warm
+when rendering inputs and content hashes are unchanged. Cached provenance retains
+the Git revision and dirty state of the actual capture; those descriptive fields
+do not invalidate identical raster output. A renderer content, source, reference,
+font, browser, capture setting, or evaluation implementation change still versions
+the evaluation.
+
 The ignored cache lives under `test/e2e/reports/comparison-cache/` and survives API
 restarts. `PPTX_E2E_COMPARISON_CACHE_MB` bounds its raster storage (default 1024 MB);
 old entries are evicted as needed. Set `PPTX_E2E_PREWARM=0` to disable background

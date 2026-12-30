@@ -830,7 +830,15 @@ async def _evaluate_file(test_file: str, source: str | None, evaluation_id: str 
     provenance.setdefault("runtime", {})["evaluationImplementationSha256"] = digest_json([
         [str(path.relative_to(E2E_DIR)), hashlib.sha256(path.read_bytes()).hexdigest()] for path in implementation
     ])
-    version = digest_json({"provenance": provenance, "algorithm": algorithm_version(), "vite": VITE_SERVER_URL})
+    # Git metadata describes the original capture, but committing identical bytes
+    # must not make a prepared render cold. Content/runtime/input hashes still
+    # version reuse; cached results retain their actual capture provenance.
+    cache_provenance = {
+        **provenance,
+        "renderer": {name: value for name, value in provenance["renderer"].items()
+                     if name not in {"revision", "dirty"}},
+    }
+    version = digest_json({"provenance": cache_provenance, "algorithm": algorithm_version(), "vite": VITE_SERVER_URL})
     can_cache_render = await asyncio.to_thread(_can_cache_render, pptx_path)
     cache = _comparison_cache()
     cached = await asyncio.to_thread(cache.load_evaluation, version) if can_cache_render else None
