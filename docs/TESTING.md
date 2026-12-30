@@ -1474,6 +1474,29 @@ and foreground-overlap gains with 49 unchanged cases and no declines. A blanket
 zero-origin or crisp-edges rule fails thin/odd controls and must not replace this
 bounded behavior. These observations do not establish universal raster parity.
 
+### Repeated spaces at automatic line boundaries
+
+`generate_whitespace_controls.py output-directory` creates 48 observation-only
+DrawingML text controls on 12 pages. Export PNGs directly through PowerPoint and
+retain a diagnostic PDF for text-origin checks. The matrix includes Avenir and
+Arial, left/center/right/justified alignment, single/repeated spaces, wrapping and
+overflow, shrinking, groups, leading/trailing spaces, soft breaks, adjacent runs,
+authored nonbreaking spaces, tabs, and multiple paragraphs.
+
+Horizontal repeated spaces retain their authored characters using preserved
+wrapping. Replacing them with nonbreaking spaces can indent the next wrapped
+word and shift centered text. Paragraph and explicit-line edge spaces collapse
+separately; preserving a trailing space as part of the shaping run can also shift
+alignment. Keep interior spaces before adjacent runs and authored nonbreaking
+spaces intact. Vertical text retains its existing whitespace path pending native
+controls for that axis.
+
+Run the TextRenderer unit tests and `repeated-spaces.spec.ts`. The browser matrix
+checks actual wrapped-word bounds through source/built rendering, ordinary/scaled
+group parents, alignment, wrap opt-outs, and all three autofit modes. The native
+matrix shows 19 SSIM gains and 29 unchanged cases for this correction; it does not
+establish complete native text parity.
+
 ### Prepared review comparisons
 
 The E2E API prepares representative presentation cases in the background while it

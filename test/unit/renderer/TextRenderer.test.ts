@@ -2492,7 +2492,7 @@ describe('TextRenderer — renderTextBody', () => {
   });
 
   describe('consecutive space preservation', () => {
-    it('uses non-breaking spaces to preserve consecutive spaces without justify stretching', () => {
+    it('preserves authored consecutive spaces with native wrapping boundaries', () => {
       const body = makeTextBody({
         paragraphs: [
           {
@@ -2510,11 +2510,76 @@ describe('TextRenderer — renderTextBody', () => {
         }
       });
       expect(spaceSpan, 'should have a span with the text').not.toBeNull();
-      // Consecutive spaces should be converted to alternating space + &nbsp;
-      // so they are not collapsed by HTML but also not stretched by justify
-      expect(spaceSpan!.innerHTML).toContain('&nbsp;');
-      // Should NOT use pre-wrap (which would cause justify stretching)
-      expect(spaceSpan!.style.whiteSpace).not.toBe('pre-wrap');
+      expect(spaceSpan!.textContent).toBe('             Lenovo AI Cloud');
+      expect(spaceSpan!.innerHTML).not.toContain('&nbsp;');
+      expect(spaceSpan!.style.whiteSpace).toBe('pre-wrap');
+    });
+
+    it.each(['none', 'square'])(
+      'retains wrap=%s and collapses paragraph-edge spaces separately',
+      (wrap) => {
+        const text = 'Alpha  beta ';
+        const container = renderToContainer(
+          makeTextBody({
+            bodyPr: `<bodyPr wrap="${wrap}"/>`,
+            paragraphs: [{ runs: [{ text }], level: 0 }],
+          }),
+        );
+        const run = container.querySelector('span')!;
+        expect(run.textContent).toBe(text);
+        expect(run.style.whiteSpace).toBe(wrap === 'none' ? 'pre' : 'pre-wrap');
+        expect((run.lastElementChild as HTMLElement).style.whiteSpace).toBe('normal');
+        expect(run.lastElementChild?.textContent).toBe(' ');
+      },
+    );
+
+    it('preserves trailing interior spaces before an adjacent styled run', () => {
+      const container = renderToContainer(
+        makeTextBody({
+          paragraphs: [{ runs: [{ text: 'Alpha  ' }, { text: 'beta' }], level: 0 }],
+        }),
+      );
+      const run = container.querySelector('span')!;
+      expect(run.textContent).toBe('Alpha  ');
+      expect(run.style.whiteSpace).toBe('pre-wrap');
+      expect(run.childElementCount).toBe(0);
+    });
+
+    it('collapses edge spaces before an explicit soft break', () => {
+      const container = renderToContainer(
+        makeTextBody({
+          paragraphs: [
+            { runs: [{ text: 'Alpha  beta ' }, { text: '\n' }, { text: 'Gamma' }], level: 0 },
+          ],
+        }),
+      );
+      const run = container.querySelector('span')!;
+      expect(run.textContent).toBe('Alpha  beta ');
+      expect((run.lastElementChild as HTMLElement).style.whiteSpace).toBe('normal');
+      expect(container.querySelector('br')).not.toBeNull();
+    });
+
+    it('retains the existing vertical whitespace path', () => {
+      const container = document.createElement('div');
+      renderTextBody(
+        makeTextBody({ paragraphs: [{ runs: [{ text: 'Alpha  beta' }], level: 0 }] }),
+        undefined,
+        createMockRenderContext(),
+        container,
+        { isVerticalText: true },
+      );
+      const run = container.querySelector('span')!;
+      expect(run.textContent).toBe('Alpha \u00a0beta');
+      expect(run.style.whiteSpace).toBe('');
+    });
+
+    it('keeps authored nonbreaking spaces and escapes markup as text', () => {
+      const text = '<b>Alpha</b>  beta\u00a0gamma';
+      const container = renderToContainer(
+        makeTextBody({ paragraphs: [{ runs: [{ text }], level: 0 }] }),
+      );
+      expect(container.textContent).toBe(text);
+      expect(container.querySelector('b')).toBeNull();
     });
 
     it('does not alter spans with only single spaces', () => {

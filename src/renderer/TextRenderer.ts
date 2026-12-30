@@ -2045,9 +2045,8 @@ export function renderTextBody(
         element = document.createElement('span');
       }
 
-      // Preserve consecutive spaces by alternating with &nbsp; so they survive
-      // HTML whitespace collapse without being stretched by text-align:justify.
-      // Tabs still need white-space:pre for tab-stop rendering.
+      // Preserve repeated spaces without introducing nonbreaking characters at
+      // automatic line boundaries. Tabs retain their separate stop-layout path.
       const compactNumericToken = run.math ? undefined : compactNumericTokenText(run.text);
       const usesElementLevelTextPaint =
         !!runStyle.textGradientCss ||
@@ -2092,6 +2091,20 @@ export function renderTextBody(
         tokenSpan.style.whiteSpace = 'nowrap';
         element.appendChild(tokenSpan);
         appendWhitespacePreservingText(element, run.text.slice(tokenEnd));
+      } else if (run.text && / {2}/.test(run.text) && !options?.isVerticalText) {
+        element.style.whiteSpace = container.style.whiteSpace === 'nowrap' ? 'pre' : 'pre-wrap';
+        const boundary =
+          runIndex === lastContentRunIndex || paragraph.runs[runIndex + 1]?.text === '\n';
+        const trailing = boundary ? run.text.match(/ +$/u)?.[0] : undefined;
+        element.textContent = trailing ? run.text.slice(0, -trailing.length) : run.text;
+        if (trailing) {
+          // Native alignment excludes paragraph/soft-line edge spaces. Keep the
+          // authored text, but let these spaces collapse outside the shaping run.
+          const edge = document.createElement('span');
+          edge.style.whiteSpace = 'normal';
+          edge.textContent = trailing;
+          element.appendChild(edge);
+        }
       } else if (run.text && / {2}/.test(run.text)) {
         // Replace pairs of spaces with " &nbsp;" so browsers cannot collapse them,
         // while normal spaces between words remain stretchable for justify.
