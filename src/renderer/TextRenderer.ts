@@ -31,6 +31,7 @@ import { renderMathFormula } from './MathRenderer';
 import { applyFractionFontFallback, applyMusicalSymbolFontFallback } from './FractionFontFallback';
 import { alignSingleLineTableText, type ParagraphFontAlignment } from './TableTextLayout';
 import { defaultNumberBaselineOffset } from './NumberedTextLayout';
+import { percentageLineCell } from './PercentageTextLayout';
 
 // ---------------------------------------------------------------------------
 // Style Inheritance Helpers
@@ -1116,6 +1117,112 @@ interface NumberedParagraphRow {
   bold: boolean;
 }
 
+interface PercentageParagraphRow {
+  paragraph: HTMLElement;
+  runs: { element: HTMLElement; bold: boolean; italic: boolean }[];
+  points: number;
+  ratio: number | undefined;
+  eligible: boolean;
+  faces: { family: string | undefined; bold: boolean; italic: boolean; text: string }[];
+}
+
+/** A verified prefix owns one cumulative grid. Stop at unsupported layout rather
+ * than carrying an estimated advance into subsequent paragraphs. */
+function alignPercentageParagraphs(
+  rows: readonly PercentageParagraphRow[],
+  ctx: RenderContext,
+): void {
+  const first = rows[0],
+    root = ctx.measurementRoot;
+  if (!first || !root || ctx.groupDepth || ctx.signal?.aborted) return;
+  withConnectedTextMeasurement(first.paragraph, ctx, () => {
+    const box = root.getBoundingClientRect(),
+      scale = box.height / ctx.presentation.height;
+    if (
+      !Number.isFinite(scale) ||
+      scale <= 0 ||
+      Math.abs(box.width / ctx.presentation.width - scale) > 1e-4
+    )
+      return;
+    for (
+      let ancestor: HTMLElement | null = first.paragraph;
+      ancestor;
+      ancestor = ancestor.parentElement
+    ) {
+      const transform = getComputedStyle(ancestor).transform;
+      if (transform && transform !== 'none') {
+        if (typeof DOMMatrixReadOnly === 'undefined') return;
+        const m = new DOMMatrixReadOnly(transform);
+        if (!m.is2D || m.b || m.c || m.a <= 0 || m.d <= 0) return;
+      }
+    }
+    const parent = first.paragraph.parentElement;
+    if (
+      !parent ||
+      !['normal', 'start', 'flex-start', 'flow-start'].includes(
+        getComputedStyle(parent).justifyContent,
+      )
+    )
+      return;
+    const origin = (first.paragraph.getBoundingClientRect().top - box.top) / scale;
+    const paint: { row: PercentageParagraphRow; delta: number }[] = [];
+    let advance = 0;
+    for (const row of rows) {
+      const cell = percentageLineCell(row.points, row.ratio ?? 0, advance);
+      const css = getComputedStyle(row.paragraph);
+      if (
+        !row.eligible ||
+        !cell ||
+        parseFloat(css.marginTop) ||
+        parseFloat(css.marginBottom) ||
+        Math.abs(row.paragraph.getBoundingClientRect().height / scale - cell.height) > 0.05
+      )
+        break;
+      const fontsVerified = row.faces.every((face) => {
+        const metrics = face.family && ctx.fontFaceMetrics?.(face.family, face.bold, face.italic);
+        const win = metrics && metrics.windowsLineMetrics;
+        return !!(
+          metrics &&
+          win &&
+          metrics.syntheticBold === false &&
+          metrics.hasGlyph &&
+          Number.isFinite(win.ascent) &&
+          Number.isFinite(win.descent) &&
+          win.ascent >= 0 &&
+          win.descent >= 0 &&
+          win.ascent + win.descent > 0 &&
+          win.ascent / (win.ascent + win.descent) >= 0.75 &&
+          [...face.text].every(
+            (char) => /[\s\u200b]/u.test(char) || metrics.hasGlyph!(char.codePointAt(0)!),
+          )
+        );
+      });
+      if (!fontsVerified) break;
+      const run = row.runs.find(
+        (item) => item.element.textContent?.trim() && item.element.textContent !== '\u200b',
+      );
+      if (run) {
+        const marker = document.createElement('span');
+        marker.style.cssText =
+          'display:inline-block;width:0;height:0;font-size:0;line-height:0;vertical-align:baseline;margin:0;padding:0;border:0';
+        run.element.append(marker);
+        const current = (marker.getBoundingClientRect().top - box.top) / scale;
+        marker.remove();
+        run.element.normalize();
+        if (!Number.isFinite(current)) break;
+        paint.push({ row, delta: origin + cell.baseline - current });
+      }
+      advance += cell.height;
+    }
+    for (const { row, delta } of paint) {
+      for (const run of row.runs) {
+        run.element.style.position = 'relative';
+        run.element.style.top = `${(parseFloat(run.element.style.top) || 0) + delta}px`;
+      }
+    }
+  });
+}
+
 /** Uniform default-number paragraphs share a cumulative raster line grid.
  * Paint only after font/inline work has settled; keep block flow and advances. */
 async function alignDefaultNumberedParagraphs(
@@ -1636,6 +1743,8 @@ export function renderTextBody(
     visibleParagraphIndexes.length === 1 ? visibleParagraphIndexes[0] : undefined;
   const numberRows: NumberedParagraphRow[] = [];
   const numberTaskOffset = ctx.asyncTasks?.length ?? 0;
+  const percentageRows: PercentageParagraphRow[] = [];
+  const percentageTaskOffset = ctx.asyncTasks?.length ?? 0;
 
   for (const [paragraphIndex, paragraph] of textBody.paragraphs.entries()) {
     const paraDiv = document.createElement('div');
@@ -3356,6 +3465,62 @@ export function renderTextBody(
       ctx.asyncTasks?.push(task);
       if (!ctx.asyncTasks) void task.catch(() => undefined);
     }
+    const percentageAnchor =
+      textBody.bodyProperties?.attr('anchor') ?? textBody.layoutBodyProperties?.attr('anchor');
+    const percentageEligible =
+      options?.isShapeText === true &&
+      (!percentageAnchor || percentageAnchor === 't') &&
+      (!merged.fontAlignment ||
+        merged.fontAlignment === 'auto' ||
+        merged.fontAlignment === 'base') &&
+      fontScale === 1 &&
+      !options?.isTableText &&
+      !options?.isVerticalText &&
+      !merged.rtl &&
+      !hasExplicitMetricUnit &&
+      !merged.bulletAutoNum &&
+      !merged.bulletChar &&
+      percentageLineCell(effectiveFontSize, nativeLineRatio ?? 0, 0) !== undefined;
+    const percentageFaces = (percentageEligible ? paragraph.runs : [])
+      .filter((run) => run.text?.trim())
+      .map((run) => {
+        const style = { ...defaultRunStyle };
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return {
+          family: resolvedTextFontStack(
+            style,
+            run.properties,
+            ctx,
+            options?.cellTextFontFamily,
+          )?.[0],
+          bold: style.bold === true,
+          italic: style.italic === true,
+          text: run.text!,
+          valid:
+            !run.math &&
+            !run.properties?.child('sym').exists() &&
+            !style.baseline &&
+            !style.highlightColor &&
+            !style.textNoFill &&
+            !style.textOutlineWidth &&
+            !style.textGradientCss &&
+            !style.textPatternCss &&
+            style.fontSize === effectiveFontSize &&
+            !/[^\t\u0020-\u024f\u2000-\u218f]/u.test(run.text!),
+        };
+      });
+    percentageRows.push({
+      paragraph: paraDiv,
+      runs: nativePaintRuns,
+      points: effectiveFontSize,
+      ratio: nativeLineRatio,
+      faces: percentageFaces,
+      eligible:
+        percentageEligible &&
+        percentageFaces.every(
+          (face) => face.valid && face.family && !ctx.usedEmbeddedFontFamilies?.has(face.family),
+        ),
+    });
     container.appendChild(paraDiv);
     for (const candidate of terminalHangingCandidates) {
       scheduleTerminalHangingPunctuation(paraDiv, candidate.element, candidate.text, ctx);
@@ -3370,6 +3535,12 @@ export function renderTextBody(
         explicitTabAxis,
       );
     }
+  }
+  if (ctx.asyncTasks && percentageRows[0]?.eligible && ctx.measurementRoot && ctx.fontFaceMetrics) {
+    const prior = ctx.asyncTasks.slice(percentageTaskOffset);
+    ctx.asyncTasks.push(
+      Promise.allSettled(prior).then(() => alignPercentageParagraphs(percentageRows, ctx)),
+    );
   }
   if (
     ctx.asyncTasks &&

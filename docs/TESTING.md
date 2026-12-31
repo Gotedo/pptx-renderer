@@ -1869,3 +1869,41 @@ comparison URL to use the full interactive HTML/PDF preview path. A missing cach
 keeps the existing live preview and progressive evaluation behavior. The API's
 `prepared_only=true` evaluation query returns 204 on a cache miss and never starts
 another capture or waits for an in-progress preparation job.
+
+### Percentage paragraph baseline grid
+
+`generate_percentage_grid_controls.py OUTPUT_DIRECTORY` generates 48 controls on
+12 slides for direct PowerPoint PNG export. The matrix covers Arial, Avenir Next
+LT Pro Light and Lucida Calligraphy at 18/30pt, 110/150% line spacing, tabs,
+mixed styles and empty paragraphs with different point sizes. Keep these local
+binaries ignored; the tracked generator reproduces the control inputs.
+
+`PercentageTextLayout.test.ts` and `percentage-baselines.spec.ts` cover cumulative
+raster baselines while retaining fractional line-cell advances. The browser
+matrix runs the source and built entries, adjacent runs, links, tabs, blank
+paragraphs, real bold/italic faces, zoom, detached readiness, and unsupported
+tails. It retains explicit opt-outs for paragraph/point spacing, missing or
+failed fonts, unknown glyphs, low Windows ascent ratios, metric overrides,
+synthetic bold, highlights, superscripts, wrapping, soft breaks, mixed sizes,
+groups, rotation, vertical text and centered anchors. Run the neighboring
+explicit/inherited/mixed line-cell, paragraph-edge, table and numbered-baseline
+browser suites when changing this path.
+
+The paint correction is limited to a prefix of verified top-anchored Latin
+paragraphs with zero paragraph spacing and one physical line per paragraph.
+Font Windows ascent ratios must support the existing 3/4-cell baseline and the
+selected faces must cover every character. Unsupported paragraphs end the
+prefix; their layout and following text retain their existing behavior. Block
+sizes, inline advances and clipping remain owned by the original layout.
+
+The verified Teach-Music comparison improves slide 12 from 0.94841 to 0.95233 and
+slide 22 from 0.97804 to 0.98341. The remaining 57 PNGs are byte-identical to the
+preceding fraction-shaping round. The mean is approximately 0.97821, with 18/59
+slides at or above 0.99. The all-slide target remains unmet. Native PDF glyph
+coordinates are diagnostic evidence; the fixed-resolution PowerPoint PNGs remain
+the pixel comparison authority.
+
+The adjacent paragraph-edge test derives descent-side trimming from the native
+1.2em percentage cell and the resolved Arial font descent. Its previous 1.19em
+half-leading expectation failed all eight cases on the preceding renderer as
+well; this expectation update does not change renderer behavior.

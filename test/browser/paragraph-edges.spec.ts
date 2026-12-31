@@ -49,16 +49,24 @@ for (const grouped of [false, true])
             );
             const ys = runs.map((e) => e.getBoundingClientRect().y);
             const margins = runs.map((e) => getComputedStyle(e.parentElement!).marginBottom);
+            const canvas = document.createElement('canvas').getContext('2d')!;
+            canvas.font = '20pt Arial';
+            // Native percentage cells use 1.2em, trimming the surplus below the
+            // resolved font's descent rather than half a CSS 1.19em line gap.
+            const trim = Math.max(
+              0,
+              ((20 * 4) / 3) * 1.2 * 1.5 * 0.25 - canvas.measureText('AgQp').fontBoundingBoxDescent,
+            );
             h.dispose();
             h.element.remove();
-            return { ys, margins };
+            return { ys, margins, trim };
           },
           { grouped, soft, anchor },
         );
         expect(result.ys).toHaveLength(4);
-        const expected = anchor === 'b' ? (((1.5 - 1) / 2) * 20 * 1.19 * 4) / 3 : 0;
+        const expected = anchor === 'b' ? result.trim : 0;
         expect(result.ys[0] - result.ys[2]).toBeCloseTo(expected, 1);
         expect(result.ys[1] - result.ys[3]).toBeCloseTo(expected, 1);
-        expect(result.margins[1]).toBe('-7.93333px');
+        expect(parseFloat(result.margins[1])).toBeCloseTo(-result.trim, 4);
         expect(result.margins[3]).toBe('0px');
       });
