@@ -2296,3 +2296,51 @@ font behavior in the next interaction matrix. Switching the paint from the
 derived advance face to its original physical face leaves all 10 font-advance
 page PNGs and 11 sampled source PNGs unchanged. None of these prototypes is accepted; the original deck
 remains at 20/59 slides with SSIM ≥0.99.
+
+### Source-preserving terminal-style controls
+
+`generate_terminal_style_controls.py OUTPUT_DIRECTORY --source SOURCE --slide N
+--shape-id ID` clones one source slide into a local observation-only presentation.
+It varies the selected ordinary text shape's top/center/bottom anchor and one
+paragraph's terminal font size (`keep`, `clear`, 32, 36 and 40pt by default), making
+15 slides. `clear` removes only the terminal `sz` attribute. Repeat `--anchor` or
+`--end-size` to narrow the matrix; `--paragraph` selects a zero-based paragraph.
+Source and reference files are preserved, and existing outputs are rejected.
+
+```bash
+test/e2e/.venv/bin/python test/e2e/scripts/generate_terminal_style_controls.py \
+  docs/agent-tmp/teach-music/terminal-style-controls \
+  --source test/e2e/testdata/cases/teach-music-2026-projector/source.pptx \
+  --slide 56 --shape-id 4
+```
+
+Clones retain the original drawing, theme, layout, master and media parts. Their
+slide-number fields follow diagnostic slide order; copied notes/comments are
+detached and source custom-show/section annotations are removed. Compare
+unzipped parts and metadata for reproducibility. Export the diagnostic source
+directly through installed PowerPoint to PNG and PDF, retaining the same
+provenance as the other native matrices. These pages do not count toward the
+original presentation's acceptance target.
+
+In the measured slide 56 matrix, all five terminal-size variants render the same
+body pixels within each anchor. First baselines are 140px for top, 146px for
+center and 152px for bottom. The bottom/keep body is pixel-identical to the
+original native slide. This paragraph has visible final text and no trailing
+break; its smaller terminal font size does not explain the experimental
+painter's one-pixel vertical error. Preserve trailing-break cases as a separate
+interaction rather than applying an end-font descent correction here.
+
+Further independent repeated-row measurements separate native advances from
+raster size. Rounding each original glyph advance to eighth-point cells, while
+retaining logical size for advances and nearest-pixel size for paint, reproduces
+144/160 complete 12-glyph native rows across H/m/i/r in the 40 font-advance
+controls. The remaining 16 use synthetic bold. This is an absolute-coordinate
+pixel comparison, without alignment or ink-mask trimming. Current browser glyph
+origins also expose hundredth-pixel effective font-size truncation and fixed-point
+advance accumulation; do not treat encoded font-unit widths as exact positions.
+
+An experimental painter with corrected advances improves SSIM in 37/40 native
+controls. Using the existing native-bold transform improves 38/40, but two
+synthetic-bold controls and original slide 56 still regress in the sampled
+source comparison. These probes remain unaccepted. The accepted renderer and
+original references remain unchanged at 20/59 source pages with SSIM ≥0.99.
