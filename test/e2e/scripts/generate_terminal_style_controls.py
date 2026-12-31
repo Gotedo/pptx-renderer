@@ -44,6 +44,13 @@ def size(value: str) -> str:
     return f'{number:g}'
 
 
+def height(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number) or not 1 <= number <= 16384:
+        raise argparse.ArgumentTypeError('Frame heights must be finite pixels in [1, 16384]')
+    return round(number * 9525) / 9525
+
+
 def generate(options) -> None:
     folder, source = options.output, options.source
     if (folder / 'source.pptx').exists() or (folder / 'cases.json').exists():
@@ -83,6 +90,8 @@ def generate(options) -> None:
         raise ValueError('The paragraph index is outside the selected text body')
     if body.find('a:bodyPr', NS) is None:
         raise ValueError('The selected text body must contain bodyPr')
+    if options.height_px and shape.find('p:spPr/a:xfrm/a:ext', NS) is None:
+        raise ValueError('Height controls require an explicit shape extent')
     first_id = max(int(s.get('id')) for s in slides) + 1
     first_part = max(int(m[1]) for n in names if (m := re.fullmatch(r'ppt/slides/slide(\d+)\.xml', n))) + 1
     old_rels = posixpath.dirname(original_part) + '/_rels/' + posixpath.basename(original_part) + '.rels'
@@ -103,12 +112,15 @@ def generate(options) -> None:
     cases = []
     anchors = list(dict.fromkeys(options.anchor or ['t', 'ctr', 'b']))
     ends = list(dict.fromkeys(options.end_size or ['keep', 'clear', '32', '36', '40']))
-    for index, (anchor, end_size) in enumerate(product(anchors, ends)):
+    heights = list(dict.fromkeys(options.height_px or [None]))
+    for index, (anchor, end_size, frame_height) in enumerate(product(anchors, ends, heights)):
         clone = copy.deepcopy(original)
         node = next(s for s in clone.findall('.//p:sp', NS)
                     if s.find('p:nvSpPr/p:cNvPr', NS).get('id') == options.shape_id)
         tx = node.find('p:txBody', NS)
         tx.find('a:bodyPr', NS).set('anchor', anchor)
+        if frame_height is not None:
+            node.find('p:spPr/a:xfrm/a:ext', NS).set('cy', str(round(frame_height * 9525)))
         paragraph = tx.findall('a:p', NS)[options.paragraph]
         end = paragraph.find('a:endParaRPr', NS)
         if end_size != 'keep':
@@ -136,8 +148,11 @@ def generate(options) -> None:
         E.SubElement(relationships, f'{{{REL}}}Relationship', Id=rid, Type=rel.get('Type'),
                      Target=part.removeprefix('ppt/'))
         E.SubElement(slides, f'{{{P}}}sldId', {'id': str(first_id + index), f'{{{R}}}id': rid})
-        cases.append(dict(name=f'anchor-{anchor}-end-{end_size}', slide=index + 1,
-                          anchor=anchor, endSize=end_size, part=part))
+        case = dict(name=f'anchor-{anchor}-end-{end_size}', slide=index + 1,
+                    anchor=anchor, endSize=end_size, part=part)
+        if frame_height is not None:
+            case.update(name=case['name'] + f'-height-{frame_height:g}', heightPx=frame_height)
+        cases.append(case)
     parts['ppt/presentation.xml'] = xml(presentation)
     parts['ppt/_rels/presentation.xml.rels'] = xml(relationships)
     parts['[Content_Types].xml'] = xml(content_types)
@@ -163,4 +178,6 @@ if __name__ == '__main__':
     parser.add_argument('--paragraph', type=int, default=0, help='Zero-based target paragraph')
     parser.add_argument('--anchor', action='append', choices=['t', 'ctr', 'b'])
     parser.add_argument('--end-size', action='append', type=size)
+    parser.add_argument('--height-px', action='append', type=height,
+                        help='Optional authored text-shape height in 96dpi pixels; repeat for a matrix')
     generate(parser.parse_args())

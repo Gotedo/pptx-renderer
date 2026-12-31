@@ -299,8 +299,13 @@ def phase_sweep(options) -> dict:
                     phases = []
                     for step in range(options.phase_steps):
                         phase = step / options.phase_steps
+                        position = (pixels + 8, pixels * 2 + 8)
+                        if options.phase_axis == 'x':
+                            position = (position[0] + phase, position[1])
+                        else:
+                            position = (position[0], position[1] + phase)
                         bitmap = runtime.render(
-                            data, glyph_id, pixels, (pixels + 8 + phase, pixels * 2 + 8),
+                            data, glyph_id, pixels, position,
                             extent, extent, options.foreground, options.background, quantized,
                         )
                         ink = np.abs(bitmap.astype(int) - np.array(options.background)).max(axis=2)
@@ -309,7 +314,7 @@ def phase_sweep(options) -> dict:
                             raise ValueError(f'No raster ink for {face["family"]}/{options.glyph}')
                         patch = bitmap[yy.min():yy.max() + 1, xx.min():xx.max() + 1]
                         phases.append(dict(
-                            x=phase, left=int(xx.min()), top=int(yy.min()),
+                            **{options.phase_axis: phase}, left=int(xx.min()), top=int(yy.min()),
                             shape=list(patch.shape[:2]),
                             maskSha256=hashlib.sha256(patch.tobytes()).hexdigest(),
                         ))
@@ -334,7 +339,8 @@ def phase_sweep(options) -> dict:
         glyph=options.glyph, fontProfileSha256=inputs[options.font_profile],
         toolSha256=inputs[script],
         foreground=options.foreground, background=options.background,
-        protocol='fixed Y; X phase in [0,1) CSS px; smoothing/subpixel positioning enabled; no image rescaling',
+        protocol=('fixed Y; X' if options.phase_axis == 'x' else 'fixed X; Y')
+                 + ' phase in [0,1) CSS px; smoothing/subpixel positioning enabled; no image rescaling',
         rows=rows,
     )
 
@@ -349,7 +355,9 @@ def main():
     parser.add_argument('--case', action='append', help='Repeatable exact/glob case filter')
     parser.add_argument('--foreground', type=rgb, default=(220, 20, 40))
     parser.add_argument('--background', type=rgb, default=(245, 245, 245))
-    parser.add_argument('--phase-sweep', action='store_true', help='Probe native X phase bins instead of PNG crops')
+    parser.add_argument('--phase-sweep', action='store_true', help='Probe native phase bins instead of PNG crops')
+    parser.add_argument('--phase-axis', choices=['x', 'y'], default='x',
+                        help='Phase sweep axis (default x); the other coordinate stays fixed')
     parser.add_argument('--raster-size', choices=['authored', 'nearest', 'floor', 'ceil'],
                         default='authored', help='PNG crop raster font size (default authored CSS pixels)')
     parser.add_argument('--phase-size', action='append', type=float, help='Repeatable CSS pixel font size')
@@ -362,6 +370,8 @@ def main():
         parser.error('--case selects PNG crop cases; use --family for a phase sweep')
     if options.phase_sweep and options.raster_size != 'authored':
         parser.error('--raster-size selects PNG crop paint; phase sweeps use --phase-size')
+    if not options.phase_sweep and options.phase_axis != 'x':
+        parser.error('--phase-axis requires --phase-sweep')
     report = phase_sweep(options) if options.phase_sweep else probe(options)
     options.output.parent.mkdir(parents=True, exist_ok=True)
     options.output.write_text(json.dumps(report, indent=2) + '\n')

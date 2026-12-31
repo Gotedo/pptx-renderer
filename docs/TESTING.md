@@ -2344,3 +2344,48 @@ controls. Using the existing native-bold transform improves 38/40, but two
 synthetic-bold controls and original slide 56 still regress in the sampled
 source comparison. These probes remain unaccepted. The accepted renderer and
 original references remain unchanged at 20/59 source pages with SSIM ≥0.99.
+
+For a text-frame extent counterexample, repeat `--height-px` to cross the
+terminal-style matrix with authored shape heights. Heights are stored at EMU
+precision and recorded as `heightPx`; an explicit shape extent is required.
+Omitting the option retains the original shape geometry and metadata format.
+
+```bash
+test/e2e/.venv/bin/python test/e2e/scripts/generate_terminal_style_controls.py \
+  docs/agent-tmp/teach-music/frame-height-controls \
+  --source test/e2e/testdata/cases/teach-music-2026-projector/source.pptx \
+  --slide 56 --shape-id 4 --end-size keep \
+  --height-px 615.25 --height-px 615.75 \
+  --height-px 616.25 --height-px 616.49 --height-px 616.51 --height-px 616.75 \
+  --height-px 617.25 --height-px 617.75
+```
+
+All 24 exported controls match the experimental painter's first-baseline model,
+while the original 616.599px frame remains a counterexample near a rounding
+boundary. In particular, rounding the entire frame height to integer pixels does
+not explain these observations. Neither a frame-height rounding patch nor a
+typographic-descender substitution is established by this matrix.
+
+### Native vertical raster phases
+
+The CoreText phase sweep also accepts `--phase-axis y`; the default stays `x`.
+The other coordinate remains fixed. The report's protocol and per-phase
+coordinate identify the selected axis, with all existing provenance and output
+protection retained. The axis option requires phase-sweep mode.
+
+```bash
+test/e2e/.venv/bin/python test/e2e/scripts/probe_native_font_raster.py \
+  --phase-sweep --phase-axis y --family Arial --family 'Avenir Next LT Pro' \
+  --phase-size 48 --phase-steps 16 \
+  --font-profile test/e2e/testdata/font-profiles/teach-music/fonts-v7.json \
+  --output docs/agent-tmp/native-vertical-phases.json
+```
+
+At integer 48px in the measured runtime, the 14 regular/bold/italic faces across
+Arial, Avenir Next LT Pro, Segoe UI and Trebuchet MS retain one normalized H mask
+with quantization enabled. Positive fractional Y shifts move the ink down one
+pixel relative to zero phase. This is CoreText paint behavior, separate from
+PowerPoint's paragraph-layout rounding. Reapplying it to already quantized
+paragraph origins would not establish the missing alignment contract. The
+default X sweep retains byte-identical per-face measurement rows under the same
+inputs; only tool hashes and report timestamps change.
