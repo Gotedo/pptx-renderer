@@ -1614,6 +1614,37 @@ advances: the same 38.34375px/31.9375px widths reproduced with the previous font
 loader. Retain the native advance expectation and the independent -200-unit pair
 check rather than widening the tolerance to accommodate the old expectations.
 
+### Table baseline and paragraph font alignment observations
+
+Use `test/e2e/scripts/generate_table_baseline_controls.py OUTPUT_DIRECTORY` with
+the E2E virtual environment to isolate table text placement from minimum row
+growth. The default 96 observation-only cases combine Arial, Segoe UI, Avenir
+Light and Trebuchet, 20/24pt, regular/bold text, top/center/bottom cell anchors,
+and one/two soft lines. Cells have a fixed 150px height, asymmetric explicit
+margins and fractional origins. The generator refuses to overwrite an existing
+presentation. Repeat `--font-size` to select a size slice; `--font-align` sets
+the paragraph `fontAlgn` value independently of the cell anchor.
+
+Native evidence currently includes the default matrix, a 22pt slice and a 22pt
+`--font-align ctr` slice: 192 cases on 48 direct PowerPoint PNG/PDF pages. The
+default 20pt/24pt browser measurements show Segoe UI baselines approximately
+1.3–1.8px below native output. The other three families have smaller differences
+that depend on anchor, size and raster phase. At 22pt, changing native paragraph
+font alignment to center moves Segoe baselines by roughly 1.3px and changes
+Avenir's second-line placement; the corresponding Arial/Trebuchet baselines
+remain unchanged. Native one-line/two-line placement also distinguishes layout
+line height from glyph baseline advance. A universal fixed offset or whole-point
+spacing rule has not been established by this evidence.
+
+Keep paragraph font alignment separate from cell vertical anchoring. DrawingML's
+[`fontAlgn` values](https://www.datypic.com/sc/ooxml/a-fontAlgn-1.html) affect text
+placement within a line; `tcPr@anchor` positions the text block within a cell.
+The current renderer does not resolve paragraph `fontAlgn`, including the center
+and bottom settings present in the critical Teach-Music tables. Its implementation
+needs native controls covering the applicable inheritance and mixed-run cases.
+Retain each generated source, export/font/browser hashes, per-run native and
+browser baselines, cell bounds and untouched reference images alongside metrics.
+
 ### Prepared review comparisons
 
 The E2E API prepares representative presentation cases in the background while it
