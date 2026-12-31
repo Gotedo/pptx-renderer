@@ -42,10 +42,10 @@ describe('native oval line endpoints', () => {
     expect(Number(marker.getAttribute('markerWidth'))).toBe(24);
     expect(Number(marker.getAttribute('markerHeight'))).toBe(24);
   });
-  it('retains the existing triangle geometry', () => {
+  it('preserves the distinct triangle outline with native filled-marker dimensions', () => {
     const marker = render(8, 'med', 'med', 'triangle').querySelector('marker')!;
     expect(Number(marker.getAttribute('markerWidth'))).toBe(24);
-    expect(Number(marker.getAttribute('markerHeight'))).toBe(20);
+    expect(Number(marker.getAttribute('markerHeight'))).toBe(24);
     expect(marker.querySelector('polygon')?.getAttribute('points')).toBe('0,5 10,0 10,10');
   });
   it('does not create an endpoint for none', () => {

@@ -2054,3 +2054,49 @@ SSIM. Its mean exact-pixel fraction rises from 0.86695 to 0.93647; mean SSIM ris
 from 0.979603 to 0.979638. The count at or above 0.99 remains 20/59. Sample blank
 watermark regions now match about 95% of pixels exactly, so exact backgrounds,
 the all-page target and the critical 42-59 layout requirements remain open.
+
+### Filled arrowhead geometry and wrapped-line controls
+
+`generate_filled_marker_controls.py OUTPUT_DIRECTORY` generates 72 triangle and
+stealth configurations on 18 slides: 0.75/6pt lines, all nine width/length pairs,
+horizontal/diagonal directions and both endpoints. `--curved` generates 32
+curved/elbow parent cases on eight slides. Native PDF paths independently verify
+2/3/5 line-width dimensions with a 2pt floor; stealth notch distances are 1/2/3
+line units for small/medium/large lengths, respectively. Marker reference points
+and shaft insets meet at that notch. Both modes reproduce their package parts
+and case metadata.
+
+SVG marker viewports follow `viewBox` and `preserveAspectRatio`; uniform fitting
+can shrink unequal dimensions even when `markerWidth` and `markerHeight` are
+correct. Filled markers use independent axis scaling. See the
+[SVG marker coordinate rules](https://www.w3.org/TR/SVG2/painting.html#Markers).
+Native vectors establish the dimensions and notch geometry; screenshot scores
+alone do not establish those values.
+
+All 104 new native controls improve in SSIM and foreground IoU. Tolerant
+foreground F1 improves in 103, with one small diagnostic decline; preserve that
+diagnostic rather than hiding it. The existing four-page oval matrix remains
+byte-identical. `FilledMarkers.test.ts` covers dimensions, references and shaft
+insets, while `filled-markers.spec.ts` checks source/built entries, scaled groups,
+full head bounds and authored tips through antialiased pixel coverage. Retain
+curved, tiny-leg, flipped, gradient and omitted-marker regressions when editing
+this path. Legacy numeric assertions now follow the native dimensions.
+
+The full Teach-Music comparison improves slides 47, 48 and 49 and leaves the
+other 56 PNGs byte-identical. Mean SSIM is approximately 0.979690; 20/59 slides
+remain at or above 0.99. This corrects arrow geometry without establishing the
+remaining all-page, exact-background or critical-layout requirements.
+
+`generate_wrapped_percentage_controls.py OUTPUT_DIRECTORY` generates 144 cases
+on 36 slides: four families, 110/150% authored spacing, top/center/bottom anchors,
+regular/bold text, wrapped lines, soft breaks and separate paragraphs. Two frame
+phases distinguish coordinate rounding. Native PDFs contain three physical
+lines in every case. The matrix is observation-only and reproduces all package
+parts and case metadata.
+
+A half-pixel wrapped-text probe improved source slide 56 but regressed 60 native
+cases and was rejected. Slide 56's authored spacing is 150%; the 180% value is
+the resulting CSS line height. No text-layout change from this investigation is
+accepted. Separately, stripping hint instructions from local copies of the 37
+configured font files left 11 diagnostic slide PNGs byte-identical in the tested
+Chrome environment; this is not a claim about every browser or font.

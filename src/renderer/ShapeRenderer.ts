@@ -1159,9 +1159,9 @@ function getMarkerDimensions(
   info: LineEndInfo,
   strokeWidth: number,
 ): { markerW: number; markerH: number } {
-  if (info.type === 'oval') {
-    // PowerPoint's filled oval spans 2/3/5 line widths independently along
-    // each axis, with a 2pt floor. Native vector controls cover all nine pairs.
+  if (info.type === 'oval' || info.type === 'triangle' || info.type === 'stealth') {
+    // Native filled ends span 2/3/5 line widths independently along each axis,
+    // with a 2pt floor. PDF vectors cover all nine width/length pairs.
     const factor = (size: string | undefined) => (size === 'sm' ? 2 : size === 'lg' ? 5 : 3);
     const unit = Math.max(strokeWidth, 8 / 3);
     return { markerW: unit * factor(info.len), markerH: unit * factor(info.w) };
@@ -1178,14 +1178,24 @@ function getMarkerDimensions(
   };
 }
 
+function getStealthNotch(info: LineEndInfo): { length: number; notch: number } {
+  return info.len === 'sm'
+    ? { length: 2, notch: 1 }
+    : info.len === 'lg'
+      ? { length: 5, notch: 3 }
+      : { length: 3, notch: 2 };
+}
+
 function getHeadEndStartInset(info: LineEndInfo, strokeWidth: number): number {
   if (info.type !== 'triangle' && info.type !== 'arrow' && info.type !== 'stealth') return 0;
-  return getMarkerDimensions(info, strokeWidth).markerW;
+  const width = getMarkerDimensions(info, strokeWidth).markerW;
+  if (info.type !== 'stealth') return width;
+  const { length, notch } = getStealthNotch(info);
+  return (width * notch) / length;
 }
 
 function getTailEndEndInset(info: LineEndInfo, strokeWidth: number): number {
-  if (info.type !== 'triangle' && info.type !== 'arrow' && info.type !== 'stealth') return 0;
-  return getMarkerDimensions(info, strokeWidth).markerW;
+  return getHeadEndStartInset(info, strokeWidth);
 }
 
 function isFullyTransparentCssColor(color: string | undefined): boolean {
@@ -1652,6 +1662,9 @@ function createArrowMarker(
   // with a base size that already factors in stroke width.
   marker.setAttribute('markerUnits', 'userSpaceOnUse');
   marker.setAttribute('orient', 'auto');
+  if (info.type === 'triangle' || info.type === 'stealth') {
+    marker.setAttribute('preserveAspectRatio', 'none');
+  }
 
   const { markerW, markerH } = getMarkerDimensions(info, strokeWidth);
 
@@ -1677,8 +1690,11 @@ function createArrowMarker(
       break;
     }
     case 'stealth': {
+      const { length, notch } = getStealthNotch(info);
+      const headX = (10 * notch) / length;
+      const tailX = (10 * (length - notch)) / length;
       marker.setAttribute('viewBox', '0 0 10 10');
-      marker.setAttribute('refX', isHead ? '10' : '0');
+      marker.setAttribute('refX', String(isHead ? headX : tailX));
       marker.setAttribute('refY', '5');
       marker.setAttribute('markerWidth', String(markerW));
       marker.setAttribute('markerHeight', String(markerH));
@@ -1686,10 +1702,10 @@ function createArrowMarker(
       const path = document.createElementNS(svgNs, 'path');
       if (isHead) {
         // headEnd at marker-start: arrow points backward (-x / left)
-        path.setAttribute('d', 'M0,5 L10,0 L7,5 L10,10 Z');
+        path.setAttribute('d', `M0,5 L10,0 L${headX},5 L10,10 Z`);
       } else {
         // tailEnd at marker-end: arrow points forward (+x / right)
-        path.setAttribute('d', 'M10,5 L0,0 L3,5 L0,10 Z');
+        path.setAttribute('d', `M10,5 L0,0 L${tailX},5 L0,10 Z`);
       }
       path.setAttribute('fill', strokeColor);
       marker.appendChild(path);

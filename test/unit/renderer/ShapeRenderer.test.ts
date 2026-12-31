@@ -513,7 +513,7 @@ describe('ShapeRenderer', () => {
     expect(polygon?.getAttribute('points')).toBe('0,5 10,0 10,10');
     expect(marker?.getAttribute('refX')).toBe('10');
     expect(Number.parseFloat(marker!.getAttribute('markerWidth') ?? '0')).toBeCloseTo(16, 3);
-    expect(Number.parseFloat(marker!.getAttribute('markerHeight') ?? '0')).toBeCloseTo(13.333, 3);
+    expect(Number.parseFloat(marker!.getAttribute('markerHeight') ?? '0')).toBeCloseTo(16, 3);
     // flipV is now applied to the connector path itself, so the same visual 16px
     // head inset lands at height - 16 in SVG path coordinates.
     expect(pathNumbers[1]).toBeCloseTo(35.16 - 16, 3);
@@ -588,11 +588,11 @@ describe('ShapeRenderer', () => {
     const endY = numbers[numbers.length - 1];
 
     expect(path?.getAttribute('marker-end')).toContain('arrow-marker-');
-    expect(Number.parseFloat(marker?.getAttribute('markerWidth') ?? '0')).toBeCloseTo(10, 3);
-    expect(Number.parseFloat(marker?.getAttribute('markerHeight') ?? '0')).toBeCloseTo(7.5, 3);
+    expect(Number.parseFloat(marker?.getAttribute('markerWidth') ?? '0')).toBeCloseTo(8, 3);
+    expect(Number.parseFloat(marker?.getAttribute('markerHeight') ?? '0')).toBeCloseTo(8, 3);
     expect(endX).toBeCloseTo(prevX, 3);
     expect(endY).toBeGreaterThan(prevY);
-    expect(endY).toBeCloseTo(6.026, 3);
+    expect(endY).toBeCloseTo(8.026, 3);
   });
 
   it('preserves intentional short connector terminal legs even when the stroke is thick', () => {
@@ -777,7 +777,7 @@ describe('ShapeRenderer', () => {
 
     expect(path?.getAttribute('marker-end')).toContain('arrow-marker-');
     expect(path?.getAttribute('d')).toContain(' C');
-    expect(Number.parseFloat(marker?.getAttribute('markerWidth') ?? '0')).toBeCloseTo(10, 3);
+    expect(Number.parseFloat(marker?.getAttribute('markerWidth') ?? '0')).toBeCloseTo(8, 3);
     expect(endX).toBeGreaterThan(95);
     expect(endX).toBeLessThanOrEqual(96);
     expect(endY).toBeLessThan(90);
@@ -4588,8 +4588,8 @@ describe('ShapeRenderer', () => {
     expect(path).toBeTruthy();
     expect(markerPath).toBeTruthy();
     expect(markerPath?.getAttribute('d')).toContain('M0,5');
-    expect(marker?.getAttribute('refX')).toBe('10');
-    expect(pathNumbers[0]).toBeGreaterThan(6);
+    expect(Number(marker?.getAttribute('refX'))).toBeCloseTo(20 / 3);
+    expect(pathNumbers[0]).toBeCloseTo(16 / 3, 3);
   });
 
   it('renders diamond arrowhead marker', () => {
