@@ -1713,6 +1713,26 @@ changed pixels are confined to the symbol and closing parenthesis; the other
 58 PNGs remain byte-identical. This does not claim complete music notation or
 full font-fallback parity.
 
+### Synthetic-bold paint observations
+
+`test/e2e/scripts/generate_bold_paint_controls.py OUTPUT_DIRECTORY` creates 24
+observation-only controls on six slides. It compares regular and requested bold
+Avenir Light/Lucida Calligraphy at 18/36/96pt, using an isolated `H` and `HIgp`.
+Fractional frame origins, explicit insets, 110% line spacing and uniform paragraph
+defaults isolate paint from default numbered-paragraph layout. The generator
+refuses to overwrite an existing presentation. Export fresh PNG and PDF references
+directly from PowerPoint; keep the source, font and export hashes with the controls.
+
+Native PDF text matrices distinguish synthetic bold's stroke, vertical scale and
+origin shift. Those vector measurements alone do not establish native PNG parity:
+glyph hinting, pixel rounding and paragraph placement remain separate checks.
+Compare stem coverage and foreground geometry as well as whole-crop SSIM across
+all sizes. Preserve real-bold and regular opt-outs, explicit line spacing, automatic
+numbers, character bullets, hyperlinks and the existing intrinsic-italic matrix
+when testing a renderer change. The original Teach-Music references were repeated
+through PowerPoint and all 59 PNGs matched byte for byte; the baseline differences
+are reproducible. These controls do not imply an accepted global bold-paint fix.
+
 ### Prepared review comparisons
 
 The E2E API prepares representative presentation cases in the background while it
