@@ -21,12 +21,18 @@ function setup({
   trailingBreak = false,
   bullet = '•',
   markerFont = 'Arial',
+  invalidVariant = false,
 } = {}) {
   const c = {
     font: '',
     measureText() {
       return {
-        fontBoundingBoxAscent: this.font.includes('Avenir') ? 25 : 20,
+        fontBoundingBoxAscent:
+          invalidVariant && this.font.includes('italic')
+            ? NaN
+            : this.font.includes('Avenir')
+              ? 25
+              : 20,
         fontBoundingBoxDescent: this.font.includes('Avenir') ? 5 : 6,
       };
     },
@@ -38,7 +44,7 @@ function setup({
     bullet === 'number' ? '<a:buAutoNum type="arabicPeriod"/>' : `<a:buChar char="${bullet}"/>`;
   const s = parseShapeNode(
     parseXml(
-      `<p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:nvSpPr><p:cNvPr id="1" name="Spaced bullets"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr wrap="${wrap}"><a:${fit}/></a:bodyPr><a:lstStyle/><a:p><a:pPr marL="342900" indent="-342900"><a:lnSpc>${spacing}</a:lnSpc><a:buFont typeface="${markerFont}"/>${bulletXml}<a:defRPr sz="${fontSize * 100}" b="1"><a:latin typeface="Avenir Next LT Pro"/></a:defRPr></a:pPr><a:r><a:rPr sz="${fontSize * 100}" b="1"><a:latin typeface="Avenir Next LT Pro"/></a:rPr><a:t>${text}</a:t></a:r>${mixed ? '<a:r><a:rPr i="1"/><a:t>Mixed</a:t></a:r>' : ''}${trailingBreak ? '<a:br/>' : ''}</a:p></p:txBody></p:sp>`,
+      `<p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:nvSpPr><p:cNvPr id="1" name="Spaced bullets"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr wrap="${wrap}"><a:${fit}/></a:bodyPr><a:lstStyle/><a:p><a:pPr marL="342900" indent="-342900"><a:lnSpc>${spacing}</a:lnSpc><a:buFont typeface="${markerFont}"/>${bulletXml}<a:defRPr sz="${fontSize * 100}" b="1"><a:latin typeface="Avenir Next LT Pro"/></a:defRPr></a:pPr><a:r><a:rPr sz="${fontSize * 100}" b="1"><a:latin typeface="Avenir Next LT Pro"/></a:rPr><a:t>${text}</a:t></a:r>${mixed ? '<a:r><a:rPr b="0" i="1"/><a:t>Mixed</a:t></a:r>' : ''}${trailingBreak ? '<a:br/>' : ''}</a:p></p:txBody></p:sp>`,
     ),
   );
   const ctx = createMockRenderContext();
@@ -72,12 +78,26 @@ describe('native spacious bullet baseline', () => {
       expect(glyph.style.top).toBe('6px');
     },
   );
+  it.each([110000, 150000, 200000, 300000])(
+    'shares the native cell across regular, bold and italic runs at %s',
+    async (percent) => {
+      const { ctx, paragraph } = setup({ mixed: true, spacing: `<a:spcPct val="${percent}"/>` });
+      await Promise.all(ctx.asyncTasks!);
+      expect(parseFloat(paragraph.style.lineHeight)).toBeCloseTo((1.2 * percent) / 100000);
+      const runs = [...paragraph.children].slice(1) as HTMLElement[];
+      expect(runs[0].style.fontWeight).toBe('bold');
+      expect(runs[1].style.fontWeight).toBe('normal');
+      expect(runs[1].style.fontStyle).toBe('italic');
+      expect(runs[1].style.top).toBe(runs[0].style.top);
+    },
+  );
   it.each([
     { fit: 'normAutofit' },
-    { spacing: '<a:spcPct val="150000"/>' },
+    { spacing: '<a:spcPct val="100000"/>' },
+    { spacing: '<a:spcPct val="350000"/>' },
     { spacing: '<a:spcPts val="3000"/>' },
     { wrap: 'none' },
-    { mixed: true },
+    { mixed: true, invalidVariant: true },
     { text: '中文' },
     { vertical: true },
     { table: true },

@@ -1907,3 +1907,33 @@ The adjacent paragraph-edge test derives descent-side trimming from the native
 1.2em percentage cell and the resolved Arial font descent. Its previous 1.19em
 half-leading expectation failed all eight cases on the preceding renderer as
 well; this expectation update does not change renderer behavior.
+
+### Mixed styles in percentage-spaced bullets
+
+`generate_mixed_percent_bullet_controls.py OUTPUT_DIRECTORY` generates 64 native
+controls on 16 slides: Arial, Avenir Next LT Pro, Segoe UI and Trebuchet MS;
+110/150% spacing; regular, bold, mixed weight and mixed italic runs; both
+`noAutofit` and `spAutoFit`. Text wraps and includes authored underlines, a literal
+Arial circle bullet, paragraph spacing and a following paragraph. The
+`--double-triple` option adds a separate 32-case, eight-slide matrix for mixed
+styles at 200/300% spacing. Use direct PowerPoint PNG exports and keep generated
+packages, fonts and images ignored.
+
+The existing percentage bullet line cell now covers ratios above 100% through
+300%. Runs may differ in weight/style only when their measured font ascent and
+descent match. Validate all variants before changing the DOM, then explicitly
+reset each run's weight/style to prevent the paragraph font from making regular
+runs bold or italic. Font-family/point-size mismatches and the existing fit,
+metric, script, wrapping, table and vertical opt-outs retain their behavior.
+
+The 96 new native controls improve SSIM, foreground IoU and tolerant foreground
+F1 against the preceding renderer. `TextRenderer.spacedBullets.test.ts` covers
+the extended percentage range, mixed styles and atomic rejection of invalid
+variant metrics. `mixed-spaced-bullets.spec.ts` exercises source/built entries,
+wrapping, clipping, groups, a tall host font and fitting/wrapping opt-outs.
+Retain the existing spacious-bullet, marker, underline, line-cell and CJK checks.
+
+Teach-Music slide 46 improves from 0.95197 to 0.99237; the other 58 PNGs are
+byte-identical. The controlled full-deck mean is approximately 0.97889, with
+19/59 slides at or above 0.99. The remaining all-slide and exact-layout/background
+requirements are still open.

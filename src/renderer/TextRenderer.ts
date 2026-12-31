@@ -2819,8 +2819,8 @@ export function renderTextBody(
     }
 
     // Native controls use a font-independent line cell for unscaled, explicitly
-    // double/triple-spaced bullet paragraphs. Keep other spacing/fit lanes on
-    // their existing cascade. Embedded faces need their separate load lifecycle.
+    // percentage-spaced bullet paragraphs. Mixed styles share the cell only
+    // when their font bounds match. Embedded faces retain their own lifecycle.
     const nativeSpacedBullet =
       effectiveFontSize >= 1 &&
       fontScale === 1 &&
@@ -2841,7 +2841,7 @@ export function renderTextBody(
       merged.align !== 'ctr' &&
       merged.align !== 'r' &&
       merged.lineHeightPercent !== undefined &&
-      merged.lineHeightPercent >= 2 &&
+      merged.lineHeightPercent > 1 &&
       merged.lineHeightPercent <= 3 &&
       paragraph.properties?.child('lnSpc').child('spcPct').exists() &&
       !paragraphFonts?.some((family) => ctx.usedEmbeddedFontFamilies?.has(family)) &&
@@ -2857,8 +2857,6 @@ export function renderTextBody(
         if (run.properties) mergeRunProps(style, run.properties, ctx);
         return (
           style.fontSize === paragraphRunStyle.fontSize &&
-          style.bold === paragraphRunStyle.bold &&
-          style.italic === paragraphRunStyle.italic &&
           !style.baseline &&
           !paragraphRunStyle.baseline &&
           JSON.stringify(style.fontFamilyStack ?? style.fontFamily) ===
@@ -2885,6 +2883,19 @@ export function renderTextBody(
           Number.isFinite(m.fontBoundingBoxDescent) &&
           m.fontBoundingBoxAscent + m.fontBoundingBoxDescent > 0;
         if (!valid(textMetrics) || !valid(markerMetrics)) return;
+        for (const run of nativePaintRuns) {
+          c.font = `${run.italic ? 'italic' : 'normal'} ${run.bold ? 'bold' : 'normal'} ${effectiveFontSize}pt ${cssFontFamilyStack(paragraphFonts)}`;
+          const variant = c.measureText('AgQp');
+          if (
+            variant.fontBoundingBoxAscent !== textMetrics.fontBoundingBoxAscent ||
+            variant.fontBoundingBoxDescent !== textMetrics.fontBoundingBoxDescent
+          )
+            return;
+        }
+        for (const run of nativePaintRuns) {
+          run.element.style.fontWeight = run.bold ? 'bold' : 'normal';
+          run.element.style.fontStyle = run.italic ? 'italic' : 'normal';
+        }
         const line = px * 1.2 * merged.lineHeightPercent!;
         const textShift = line * 0.75 - measureCssLineBaseline(textFont, line, textMetrics);
         const markerShift = line * 0.75 - measureCssLineBaseline(markerFont, line, markerMetrics);
