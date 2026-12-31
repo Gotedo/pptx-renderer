@@ -2100,3 +2100,40 @@ the resulting CSS line height. No text-layout change from this investigation is
 accepted. Separately, stripping hint instructions from local copies of the 37
 configured font files left 11 diagnostic slide PNGs byte-identical in the tested
 Chrome environment; this is not a claim about every browser or font.
+
+### Native font raster diagnostics on macOS
+
+`probe_native_font_raster.py` compares CoreText's quantized and unquantized glyph
+paint against an existing native PNG/PDF control matrix. It reads configured font
+bytes, uses native PDF glyph origins, and records source, PDF, PNG and font hashes.
+It requires matching 96dpi slide dimensions and refuses to overwrite its report.
+It neither exports presentations nor modifies fonts, source files or references.
+
+From the project root, after generating and exporting the wrapped controls:
+
+```bash
+test/e2e/.venv/bin/python test/e2e/scripts/probe_native_font_raster.py \
+  docs/agent-tmp/teach-music/wrapped-percentage-controls \
+  --font-profile test/e2e/testdata/font-profiles/teach-music/fonts-v7.json \
+  --output docs/agent-tmp/native-font-raster.json
+```
+
+`--case` accepts repeatable exact/glob filters. The default colors match those
+controls; supply `--foreground R,G,B` and `--background R,G,B` for another matrix.
+The selected glyph needs a following native glyph origin to bound its crop.
+
+The 432-glyph matrix lowers mean native-image MAE for all eight physical faces
+(four families, regular/bold). Individual glyphs still regress, so this is an
+observation rather than a universal raster contract. PDF origins and PNG paint
+also have different quantization; do not use PDF coordinates as exact PNG
+baseline evidence. Skia explicitly handles subpixel positioning itself and
+[disables CoreGraphics quantization](https://skia.googlesource.com/skia/+/refs/heads/main/src/ports/SkScalerContext_mac_ct.cpp).
+
+A temporary horizontal glyph-paint probe improves SSIM and foreground IoU in
+all 144 wrapped/soft-break/paragraph controls. Tolerant foreground F1 declines in
+21; retain those diagnostics. A second probe that also rounds every baseline
+regresses 31 controls in SSIM. Several critical source pages also regress with
+the horizontal probe. Neither probe is accepted into the renderer. Future work
+must preserve existing baseline corrections, decorations, fallback runs,
+ligatures, frame alignment, zoom and lifecycle behavior, and verify the full
+deck. The accepted Teach-Music result remains 20/59 pages at or above 0.99.
