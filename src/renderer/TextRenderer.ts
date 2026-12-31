@@ -2932,7 +2932,7 @@ export function renderTextBody(
     }
 
     // Native controls use a font-independent line cell for unscaled, explicitly
-    // percentage-spaced bullet paragraphs. Mixed styles share the cell only
+    // percentage-spaced bullet and numbered paragraphs. Mixed styles share the cell only
     // when their font bounds match. Embedded faces retain their own lifecycle.
     const nativeSpacedBullet =
       effectiveFontSize >= 1 &&
@@ -2948,9 +2948,8 @@ export function renderTextBody(
       textBody.bodyProperties?.attr('wrap') === 'square' &&
       lastRun?.text !== '\n' &&
       !!bulletPrefix &&
-      merged.bulletChar === '\u2022' &&
-      !!merged.bulletFont &&
-      !merged.bulletFont.startsWith('+') &&
+      (merged.bulletChar === '\u2022' || !!merged.bulletAutoNum) &&
+      (merged.bulletAutoNum || (!!merged.bulletFont && !merged.bulletFont.startsWith('+'))) &&
       merged.align !== 'ctr' &&
       merged.align !== 'r' &&
       merged.lineHeightPercent !== undefined &&
@@ -2988,7 +2987,12 @@ export function renderTextBody(
         const textMetrics = c.measureText('AgQp');
         const markerPx = (parseFloat(marker.style.fontSize) * 4) / 3;
         if (!Number.isFinite(markerPx) || markerPx < 4 / 3) return;
-        const markerFont = `normal ${marker.style.fontSize} ${marker.style.fontFamily || cssFontFamilyStack(paragraphFonts)}`;
+        // Number markers inherit the paragraph's weight/slant. Circle bullets
+        // retain their existing regular marker face.
+        const markerWeight = merged.bulletAutoNum ? marker.style.fontWeight || 'normal' : 'normal';
+        const markerItalic = merged.bulletAutoNum ? marker.style.fontStyle || 'normal' : 'normal';
+        const markerStyle = merged.bulletAutoNum ? `${markerItalic} ${markerWeight}` : 'normal';
+        const markerFont = `${markerStyle} ${marker.style.fontSize} ${marker.style.fontFamily || cssFontFamilyStack(paragraphFonts)}`;
         c.font = markerFont;
         const markerMetrics = c.measureText('AgQp');
         const valid = (m: TextMetrics) =>
@@ -3019,8 +3023,8 @@ export function renderTextBody(
         for (const child of paraDiv.children) {
           const element = child as HTMLElement;
           if (element === marker) {
-            element.style.fontWeight = 'normal';
-            element.style.fontStyle = 'normal';
+            element.style.fontWeight = markerWeight;
+            element.style.fontStyle = markerItalic;
             element.style.lineHeight = `${line}px`;
           }
           if (element.style.position !== 'absolute') element.style.position = 'relative';

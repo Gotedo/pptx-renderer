@@ -91,6 +91,39 @@ describe('native spacious bullet baseline', () => {
       expect(runs[1].style.top).toBe(runs[0].style.top);
     },
   );
+  it.each(['spAutoFit', 'noAutofit'])(
+    'uses the percentage line cell for themed automatic numbering in %s',
+    async (fit) => {
+      const { ctx, paragraph } = setup({
+        fit,
+        bullet: 'number',
+        markerFont: '+mj-lt',
+        spacing: '<a:spcPct val="150000"/>',
+      });
+      await Promise.all(ctx.asyncTasks!);
+      expect(parseFloat(paragraph.style.lineHeight)).toBeCloseTo(1.8);
+      const marker = paragraph.firstElementChild as HTMLElement;
+      expect(marker.style.fontWeight).toBe('bold');
+      expect(marker.style.fontStyle).toBe('normal');
+      expect(marker.style.lineHeight).toBe('48px');
+      expect((paragraph.lastElementChild as HTMLElement).style.top).not.toBe('');
+    },
+  );
+  it.each([
+    { fit: 'normAutofit' },
+    { spacing: '<a:spcPct val="100000"/>' },
+    { spacing: '<a:spcPts val="3000"/>' },
+    { wrap: 'none' },
+    { mixed: true, invalidVariant: true },
+    { vertical: true },
+    { table: true },
+    { abort: true },
+    { metrics: true },
+  ])('keeps the numbered-list opt-out %j', async (options) => {
+    const { ctx, paragraph } = setup({ ...options, bullet: 'number' });
+    await Promise.all(ctx.asyncTasks!);
+    expect((paragraph.lastElementChild as HTMLElement).style.top).toBe('');
+  });
   it.each([
     { fit: 'normAutofit' },
     { spacing: '<a:spcPct val="100000"/>' },
@@ -108,7 +141,6 @@ describe('native spacious bullet baseline', () => {
     { fontSize: 0 },
     { fontSize: 0.2 },
     { trailingBreak: true },
-    { bullet: 'number' },
     { bullet: '*' },
     { markerFont: '+mj-lt' },
   ])('preserves the opt-out %j', async (options) => {

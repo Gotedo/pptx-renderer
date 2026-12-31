@@ -2627,3 +2627,26 @@ source of residual differences. Full-page evidence is in
 `docs/agent-tmp/teach-music/anchored-integrated-final-all/`. The live API has
 prepared artifacts for all 59 pages with zero evaluation/oracle errors. Original
 PPTX/PDF/PNG references, font inputs and reviewer notes remain unchanged.
+
+### Percentage-spaced automatic numbering
+
+Automatic number markers share the existing 1.2em percentage line cell with
+ordinary spacious bullets for unscaled `spAutoFit`/`noAutofit`, explicit
+percentage spacing above 100% through 300%, and `wrap="square"`. Number markers
+retain their resolved weight/slant and may use theme fonts. Circle bullets keep
+their existing regular marker face. Point spacing, 100% spacing, metric overrides,
+vertical/table text, shrinking autofit, and incompatible mixed font bounds retain
+their existing paths.
+
+`test/e2e/scripts/generate_spaced_number_controls.py` creates 64 independent
+observations on 16 slides: Arial and Avenir Light, regular/bold, 150%/200%, alphabetic
+and numeric markers, themed and explicit marker fonts, wrapping, hyperlinks, and
+both unscaled autofit choices. Export their PNGs directly with PowerPoint before
+comparing. This matrix establishes a bounded line-cell improvement; it does not
+establish complete glyph or hyperlink parity.
+
+Keep `TextRenderer.spacedBullets.test.ts`, the default numbered-list tests, and
+`spaced-numbered-lists.spec.ts` together when changing this path. The browser
+matrix covers source and built packages, translated parent groups, viewer zoom,
+wrapping, clipping, links and opt-outs. Existing bullet and mixed-style browser
+checks must continue to pass.
