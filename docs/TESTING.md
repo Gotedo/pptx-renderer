@@ -1676,6 +1676,43 @@ adjacent runs, zoom and opt-outs. The original 59-slide Teach-Music capture gain
 on slides 51 and 55 with the other 57 PNGs byte-identical; slide 55 reaches 0.99142.
 This is bounded table alignment evidence, not a claim of full table parity.
 
+### Musical-symbol fallback and closing punctuation
+
+`generate_music_symbol_controls.py OUTPUT_DIRECTORY` creates 80 observation-only
+cases on 20 slides: isolated Segno, Coda and treble-clef characters in Arial and
+Trebuchet, 20/28pt, regular/bold, shapes/groups/tables, plus wrapping, shrink,
+adjacent runs, soft breaks, mixed sizes, baseline shifts and multiple paragraphs.
+These are individual symbols, not score excerpts. Export both PNG and PDF with
+native PowerPoint and retain the generator inputs and export/font/browser hashes.
+The native PDF selects Sans Serif Collection for all 82 symbol occurrences.
+
+Musical-symbol fallback requires a supplied, successfully loaded Sans Serif
+Collection face with verified glyph coverage and a supplied primary face that
+proves the glyph missing. It preserves existing primary glyphs, unknown/failed
+faces, combining or formatting clusters and the surrounding run/link. The fallback
+span uses zero line height so its unusually large font box does not enlarge the
+primary line strut. No font binary is distributed by the renderer.
+
+Closing-punctuation layout must retain these inline font spans. Flattening the
+run during its delayed measurements erased both musical and fraction fallback.
+The measurement now compares physical baselines, preserves styled UTF-16 text
+slices when creating a hanging cluster, and coalesces temporary split text nodes
+after measuring. Font-box tops alone can mistake different fonts on the same
+line for an orphaned closing mark; uncoalesced text nodes can change kerning.
+
+`glyph-fallback-punctuation.spec.ts` checks source and built output for music and
+fractions, primary coverage, absent/failed fallback faces, hanging opt-outs,
+shapes/groups/tables, wrap/shrink/nowrap, exaggerated fallback font boxes, and a
+forced orphan that actually moves the styled glyph into a hanging cluster. Keep
+the existing CJK hanging-punctuation browser test alongside this matrix.
+
+The native 80-case matrix improves on every case with no SSIM, foreground-IoU or
+tolerant-F1 declines. In the original 59-slide Teach-Music comparison, slide 55
+improves from 0.99142 to 0.99227 and visibly restores its Segno symbol. The 453
+changed pixels are confined to the symbol and closing parenthesis; the other
+58 PNGs remain byte-identical. This does not claim complete music notation or
+full font-fallback parity.
+
 ### Prepared review comparisons
 
 The E2E API prepares representative presentation cases in the background while it

@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { applyFractionFontFallback } from '../../../src/renderer/FractionFontFallback';
+import {
+  applyFractionFontFallback,
+  applyMusicalSymbolFontFallback,
+} from '../../../src/renderer/FractionFontFallback';
 import { createMockRenderContext } from '../helpers/mockContext';
 
-function context(primary: boolean | undefined, fallback: boolean | undefined) {
+function context(
+  primary: boolean | undefined,
+  fallback: boolean | undefined,
+  fallbackFamily = 'Cambria Math',
+) {
   return createMockRenderContext({
     fontFaceMetrics: (family) => ({
-      hasGlyph: () => (family === 'Cambria Math' ? fallback : primary),
+      hasGlyph: () => (family === fallbackFamily ? fallback : primary),
     }),
   });
 }
@@ -53,4 +60,46 @@ describe('provided-font fallback for precomposed fractions', () => {
     expect(span.childElementCount).toBe(0);
     expect(span.textContent).toBe(text);
   });
+});
+
+describe('provided-font fallback for musical symbols', () => {
+  const ctx = (primary: boolean | undefined, fallback: boolean | undefined) =>
+    context(primary, fallback, 'Sans Serif Collection');
+  it('wraps only proved missing musical scalars and keeps inline styles and links', () => {
+    const link = document.createElement('a');
+    link.href = 'https://example.com';
+    link.innerHTML = '<span style="color:red">A 𝄋</span> (𝄌) V ⅛ 😀';
+    applyMusicalSymbolFontFallback(link, 'Primary', ctx(false, true), false, false);
+    expect(link.textContent).toBe('A 𝄋 (𝄌) V ⅛ 😀');
+    expect(link.href).toBe('https://example.com/');
+    const spans = [...link.querySelectorAll<HTMLElement>('[data-pptx-music-fallback]')];
+    expect(spans.map((s) => s.textContent)).toEqual(['𝄋', '𝄌']);
+    expect(spans[0].parentElement!.style.color).toBe('red');
+    for (const s of spans) {
+      expect(s.style.fontFamily).toBe('"Sans Serif Collection"');
+      expect(s.style.lineHeight).toBe('0');
+    }
+  });
+  it.each([
+    [true, true],
+    [undefined, true],
+    [false, undefined],
+    [false, false],
+  ])('keeps primary=%s fallback=%s', (primary, fallback) => {
+    const span = document.createElement('span');
+    span.textContent = 'A (𝄋)';
+    applyMusicalSymbolFontFallback(span, 'Primary', ctx(primary, fallback), false, false);
+    expect(span.childElementCount).toBe(0);
+    expect(span.textContent).toBe('A (𝄋)');
+  });
+  it.each(['𝄋\u0301', '𝄋\ufe0f', '𝄋\u200dA', '𝄞\u{1d165}'])(
+    'preserves an unverified cluster: %s',
+    (text) => {
+      const span = document.createElement('span');
+      span.textContent = text;
+      applyMusicalSymbolFontFallback(span, 'Primary', ctx(false, true), false, false);
+      expect(span.childElementCount).toBe(0);
+      expect(span.textContent).toBe(text);
+    },
+  );
 });

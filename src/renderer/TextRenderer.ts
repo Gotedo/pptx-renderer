@@ -28,7 +28,7 @@ import { getEffectiveBodyPrChild, parseTextPercentage } from './TextBodyProperti
 import { cssFontFamilyStack, resolveThemeFontStack } from './fontResolver';
 import { resolveSlideNavigationIndex, slideJumpTitle } from './navigation';
 import { renderMathFormula } from './MathRenderer';
-import { applyFractionFontFallback } from './FractionFontFallback';
+import { applyFractionFontFallback, applyMusicalSymbolFontFallback } from './FractionFontFallback';
 import { alignSingleLineTableText, type ParagraphFontAlignment } from './TableTextLayout';
 
 // ---------------------------------------------------------------------------
@@ -56,33 +56,6 @@ function appendWhitespacePreservingText(parent: HTMLElement, text: string): void
 }
 
 const TERMINAL_HANGING_PUNCTUATION = /^(.*?)(\S)([)\]}〉》」』】〕〗〙〛）］｝”’]+)(\s*)$/su;
-
-function appendTerminalHangingPunctuation(parent: HTMLElement, text: string): boolean {
-  const match = TERMINAL_HANGING_PUNCTUATION.exec(text);
-  if (!match) return false;
-
-  const [, prefix, anchorGlyph, punctuation, trailingWhitespace] = match;
-  appendWhitespacePreservingText(parent, prefix);
-
-  const cluster = document.createElement('span');
-  cluster.dataset.pptxHangingPunctuationCluster = 'true';
-  cluster.style.display = 'inline-block';
-  cluster.style.whiteSpace = 'nowrap';
-  cluster.appendChild(document.createTextNode(anchorGlyph));
-
-  const hanging = document.createElement('span');
-  hanging.dataset.pptxHangingPunctuation = 'true';
-  hanging.style.display = 'inline-block';
-  hanging.style.width = '0px';
-  hanging.style.overflow = 'visible';
-  hanging.style.whiteSpace = 'nowrap';
-  hanging.textContent = punctuation;
-  cluster.appendChild(hanging);
-  parent.appendChild(cluster);
-
-  appendWhitespacePreservingText(parent, trailingWhitespace);
-  return true;
-}
 
 function findCompactNumericRunGroups(runs: TextRun[]): Map<number, number> {
   const groups = new Map<number, number>();
@@ -1174,6 +1147,61 @@ function hasWrappedTextRuns(
   return multiline;
 }
 
+/** Locate UTF-16 offsets across inline font/symbol wrappers. */
+function inlineTextRange(element: HTMLElement, start: number, end: number): Range | undefined {
+  const range = document.createRange();
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let offset = 0,
+    foundStart = false;
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (!foundStart && start <= offset + node.length) {
+      range.setStart(node, start - offset);
+      foundStart = true;
+    }
+    if (foundStart && end <= offset + node.length) {
+      range.setEnd(node, end - offset);
+      return range;
+    }
+    offset += node.length;
+  }
+}
+
+function inlineBaselineAt(element: HTMLElement, offset: number): number | undefined {
+  const range = inlineTextRange(element, offset, offset);
+  if (!range) return;
+  const marker = document.createElement('span');
+  marker.style.cssText =
+    'display:inline-block;width:0;height:0;line-height:0;font-size:0;vertical-align:baseline;margin:0;padding:0;border:0';
+  range.insertNode(marker);
+  const baseline = marker.getBoundingClientRect().top;
+  marker.remove();
+  element.normalize();
+  return baseline;
+}
+
+/** Keep the ancestor styles that Range.cloneContents omits for a partial inline. */
+function styledTextSlice(
+  element: HTMLElement,
+  start: number,
+  end: number,
+): DocumentFragment | undefined {
+  if (start === end) return document.createDocumentFragment();
+  const range = inlineTextRange(element, start, end);
+  if (!range) return;
+  let fragment = range.cloneContents();
+  let ancestor = range.commonAncestorContainer;
+  if (ancestor.nodeType === Node.TEXT_NODE) ancestor = ancestor.parentNode!;
+  while (ancestor !== element) {
+    const wrapper = ancestor.cloneNode(false);
+    wrapper.appendChild(fragment);
+    fragment = document.createDocumentFragment();
+    fragment.appendChild(wrapper);
+    ancestor = ancestor.parentNode!;
+  }
+  return fragment;
+}
+
 function scheduleTerminalHangingPunctuation(
   paragraph: HTMLElement,
   element: HTMLElement,
@@ -1198,25 +1226,38 @@ function scheduleTerminalHangingPunctuation(
   const measure = () => {
     if (ctx.signal?.aborted) return;
     withConnectedTextMeasurement(paragraph, ctx, () => {
-      element.replaceChildren(document.createTextNode(text));
-      const textNode = element.firstChild;
-      if (!(textNode instanceof Text)) return;
-
-      const anchorRange = document.createRange();
-      anchorRange.setStart(textNode, anchorStart);
-      anchorRange.setEnd(textNode, punctuationStart);
-      const punctuationRange = document.createRange();
-      punctuationRange.setStart(textNode, punctuationStart);
-      punctuationRange.setEnd(textNode, punctuationEnd);
-      const anchorRect = anchorRange.getBoundingClientRect();
-      const punctuationRects = Array.from(punctuationRange.getClientRects());
-      const isOrphaned = punctuationRects.some(
-        (rect) => rect.width > 0 && Math.abs(rect.top - anchorRect.top) > 1,
-      );
-      if (!isOrphaned) return;
-
-      element.replaceChildren();
-      appendTerminalHangingPunctuation(element, text);
+      // Re-measure natural flow without flattening fallback or symbol spans.
+      for (const hanging of element.querySelectorAll('[data-pptx-hanging-punctuation]'))
+        hanging.replaceWith(...hanging.childNodes);
+      for (const cluster of element.querySelectorAll('[data-pptx-hanging-punctuation-cluster]'))
+        cluster.replaceWith(...cluster.childNodes);
+      if (element.textContent?.replace(/\u00a0/g, ' ') !== text.replace(/\u00a0/g, ' ')) return;
+      const anchorBaseline = inlineBaselineAt(element, punctuationStart);
+      const punctuationBaseline = inlineBaselineAt(element, punctuationEnd);
+      const css = getComputedStyle(element);
+      const line = parseFloat(css.lineHeight) || parseFloat(css.fontSize) * 1.2;
+      // Font boxes differ across fallback faces even on the same physical line.
+      if (
+        anchorBaseline === undefined ||
+        punctuationBaseline === undefined ||
+        Math.abs(punctuationBaseline - anchorBaseline) <= Math.max(1, line / 2)
+      )
+        return;
+      const prefix = styledTextSlice(element, 0, anchorStart);
+      const anchor = styledTextSlice(element, anchorStart, punctuationStart);
+      const punctuationFragment = styledTextSlice(element, punctuationStart, punctuationEnd);
+      const trailing = styledTextSlice(element, punctuationEnd, text.length);
+      if (!prefix || !anchor || !punctuationFragment || !trailing) return;
+      const cluster = document.createElement('span');
+      cluster.dataset.pptxHangingPunctuationCluster = 'true';
+      cluster.style.cssText = 'display:inline-block;white-space:nowrap';
+      cluster.append(anchor);
+      const hanging = document.createElement('span');
+      hanging.dataset.pptxHangingPunctuation = 'true';
+      hanging.style.cssText = 'display:inline-block;width:0;overflow:visible;white-space:nowrap';
+      hanging.append(punctuationFragment);
+      cluster.append(hanging);
+      element.replaceChildren(prefix, cluster, trailing);
     });
   };
   const task = nextFrame()
@@ -2376,12 +2417,14 @@ export function renderTextBody(
         !run.math &&
         !runStyle.symbolFontFamilyStack &&
         runFonts?.length &&
-        /[\u00bc-\u00be\u2150-\u215f\u2189]/u.test(run.text ?? '')
+        /[\u00bc-\u00be\u2150-\u215f\u2189\u{1d100}-\u{1d1ff}]/u.test(run.text ?? '')
       ) {
         const paint = nativePaintRuns[nativePaintRuns.length - 1];
         const applyFallback = () => {
-          if (!ctx.signal?.aborted)
+          if (!ctx.signal?.aborted) {
             applyFractionFontFallback(element, runFonts[0], ctx, paint.bold, paint.italic);
+            applyMusicalSymbolFontFallback(element, runFonts[0], ctx, paint.bold, paint.italic);
+          }
         };
         if (ctx.configuredFontsReady) {
           // Failed/disposed registrations must not select a face that never loaded.
