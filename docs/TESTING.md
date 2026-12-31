@@ -1541,6 +1541,35 @@ correction (reduced-line box height, the old 1.547 spacing expectation, and an
 empty table paragraph-font expectation). These are open follow-up checks rather
 than new fallback regressions.
 
+### Automatic-number marker fonts
+
+Automatic numbers follow the first visible text run's resolved font, weight and
+italic style, including when `buFont` requests a different literal or theme face.
+Character bullets keep their explicit literal/theme font and regular style; an
+unspecified character-bullet font follows the text family without inheriting its
+bold or italic style. Explicit marker styles also prevent host-page typography
+from leaking into a slide.
+
+Generate the bounded observation matrix with
+`test/e2e/scripts/generate_marker_font_controls.py OUTPUT_DIRECTORY` using the E2E
+virtual environment. It refuses to overwrite an existing presentation. Its 48
+observations combine Arial/Avenir Light body text, absent/literal/theme bullet
+fonts, automatic numbers/character bullets and regular/bold runs. Paragraph defaults
+deliberately differ from run properties. Export fresh PNG/PDF references directly
+from PowerPoint and inspect the PDF marker fonts alongside whole-crop metrics.
+The native matrix has 18 SSIM gains, zero declines and 30 unchanged cases, including
+all 24 character-bullet controls unchanged. It is observation-only evidence and
+does not establish parity for every numbering system or script.
+
+Run `TextRenderer.numberFont.test.ts` and `marker-fonts.spec.ts`. The browser matrix
+uses owned synthetic fonts across source/built entry points, ordinary/grouped
+shapes, all three autofit modes, font overrides and bold opt-outs. Its 144
+combinations check marker font/style and measured advances under a bold/italic
+host page. Keep the adjacent bullet, wrapping and shape-text inheritance browser
+checks in the verification set. The representative Teach-Music comparison improves
+slides 2, 4, 5 and 39, leaves 54 slide images byte-identical, and changes slide 41
+by less than 0.000001 SSIM. The deck still requires further fidelity work.
+
 ### Prepared review comparisons
 
 The E2E API prepares representative presentation cases in the background while it

@@ -1867,12 +1867,21 @@ export function renderTextBody(
           bulletSpan.style.whiteSpace = 'pre';
         }
       }
-      if (merged.bulletFont) {
+      const automaticNumber = !!merged.bulletAutoNum && !merged.bulletChar;
+      if (automaticNumber || !merged.bulletFont) {
+        // Native automatic numbers follow the first text run, including when
+        // buFont specifies another face. Character bullets honor buFont below.
+        if (paragraphFonts) bulletSpan.style.fontFamily = cssFontFamilyStack(paragraphFonts);
+      } else if (merged.bulletFont) {
         bulletSpan.style.fontFamily = cssFontFamilyStack(
           resolveThemeFontStack([merged.bulletFont], ctx),
         );
-        keepRunFontStyle(bulletSpan, false, false);
       }
+      const markerBold = automaticNumber && paragraphRunStyle.bold === true;
+      const markerItalic = automaticNumber && paragraphRunStyle.italic === true;
+      bulletSpan.style.fontWeight = markerBold ? 'bold' : 'normal';
+      bulletSpan.style.fontStyle = markerItalic ? 'italic' : 'normal';
+      keepRunFontStyle(bulletSpan, markerBold, markerItalic);
       const bulletFontSize = merged.bulletSizePt ?? effectiveFontSize * (merged.bulletSizePct ?? 1);
       bulletSpan.style.fontSize = `${scaledGlyphFontSize(bulletFontSize)}pt`;
       // Bullet color: explicit buClr > first visible run text color > inherited defaults > fallback.
