@@ -1,4 +1,5 @@
 import type { NativeGlyphRun, NativeFontReference } from './NativeGlyphState';
+import { resolveAnchoredTextLayout, type NativeAnchoredCell } from './AnchoredTextLayout';
 
 interface AdvanceMeter {
   plain: CanvasRenderingContext2D;
@@ -78,9 +79,11 @@ interface Glyph {
   baseline: number;
   rawTop: number;
   localX: number;
+  nextLocalX: number;
 }
 interface Plan {
   node: Text;
+  owner: HTMLElement;
   paragraph: HTMLElement;
   style: PaintStyle;
   glyphs: Glyph[];
@@ -143,6 +146,7 @@ export function paintNativeGlyphs(
       if (!paragraph || !node.data.trim() || node.data.length > 8192) continue;
       if (
         cell.mode !== 'single' &&
+        !cell.anchor &&
         !['flex-start', 'flow-start', 'start', 'normal'].includes(
           getComputedStyle(paragraph.parentElement!).justifyContent,
         )
@@ -241,6 +245,7 @@ export function paintNativeGlyphs(
           baseline: Math.round((rect.top + connectedAscent) * dpr) / dpr,
           rawTop: rect.top,
           localX: nativeX,
+          nextLocalX: nativeX + advance + (parseFloat(css.letterSpacing) || 0),
         });
         nativeX += advance + (parseFloat(css.letterSpacing) || 0);
         previous = char;
@@ -251,6 +256,7 @@ export function paintNativeGlyphs(
       if (glyphs.length)
         plans.push({
           node,
+          owner: element,
           paragraph,
           style,
           glyphs,
@@ -268,6 +274,74 @@ export function paintNativeGlyphs(
     group.push(plan);
     groups.set(plan.paragraph, group);
   }
+  const plannedOwners = new Set(plans.map((plan) => plan.owner));
+  const anchoredFrames = new Map<
+    HTMLElement,
+    { origin: number; offsets: Map<HTMLElement, number> } | undefined
+  >();
+  const resolveFrame = (
+    parent: HTMLElement,
+    cell: Extract<NativeGlyphRun['grid'], { mode: 'paragraph' }>,
+  ) => {
+    if (anchoredFrames.has(parent)) return anchoredFrames.get(parent);
+    const result = (() => {
+      if (!cell.anchor) return;
+      const frame = parent.getBoundingClientRect(),
+        css = getComputedStyle(parent),
+        authored = cell.anchor.frame;
+      const topPad = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.borderTopWidth) || 0);
+      const bottomPad =
+        (parseFloat(css.paddingBottom) || 0) + (parseFloat(css.borderBottomWidth) || 0);
+      if (
+        Math.abs((frame.top - bounds.top) / scale + topPad - authored.top) > 1 / 16 ||
+        Math.abs(frame.height / scale - topPad - bottomPad - authored.height) > 1 / 16
+      )
+        return;
+      const anchor =
+        css.justifyContent === 'center'
+          ? 'ctr'
+          : ['end', 'flex-end', 'flow-end'].includes(css.justifyContent)
+            ? 'b'
+            : ['normal', 'start', 'flex-start', 'flow-start'].includes(css.justifyContent)
+              ? 't'
+              : undefined;
+      if (!anchor) return;
+      const paragraphs: HTMLElement[] = [],
+        cells: NativeAnchoredCell[] = [];
+      for (const child of parent.children) {
+        if (!(child instanceof HTMLElement)) return;
+        const grid = paragraphCells.get(child);
+        if (grid?.mode !== 'paragraph' || !grid.anchor) return;
+        const registered = runs.filter(
+          (run) => run.grid.paragraph === child && run.element.textContent?.trim(),
+        );
+        if (!registered.length || registered.some((run) => !plannedOwners.has(run.element))) return;
+        const rect = child.getBoundingClientRect(),
+          css = getComputedStyle(child);
+        const lines = Math.round(rect.height / (scale * grid.height));
+        if (lines < 1 || Math.abs(rect.height / scale - lines * grid.height) > lines / 64 + 0.02)
+          return;
+        paragraphs.push(child);
+        cells.push({
+          height: grid.height,
+          offset: grid.offset,
+          lines,
+          before: parseFloat(css.marginTop),
+          after: parseFloat(css.marginBottom),
+          ...(grid.anchor.trimEdge ? { trimDescent: grid.anchor.descent } : {}),
+        });
+      }
+      const layout = resolveAnchoredTextLayout({ ...authored, anchor }, cells);
+      return (
+        layout && {
+          origin: bounds.top + layout.origin * scale,
+          offsets: new Map(paragraphs.map((paragraph, i) => [paragraph, layout.offsets[i]])),
+        }
+      );
+    })();
+    anchoredFrames.set(parent, result);
+    return result;
+  };
   let painted = 0;
   for (const [paragraph, group] of groups) {
     if (signal?.aborted) break;
@@ -280,7 +354,10 @@ export function paintNativeGlyphs(
       const firstParagraph = parent?.firstElementChild;
       if (!parent || !firstParagraph || !(cell.height > 0) || !Number.isFinite(cell.offset))
         continue;
-      const origin = firstParagraph.getBoundingClientRect().top;
+      const anchored = cell.anchor ? resolveFrame(parent, cell) : undefined;
+      if (cell.anchor && !anchored) continue;
+      const origin = anchored?.origin ?? firstParagraph.getBoundingClientRect().top;
+      const paragraphOffset = anchored?.offsets.get(paragraph) ?? (rect.top - origin) / scale;
       const firstRun = cell.first;
       if (!firstRun) continue;
       const firstWalker = document.createTreeWalker(firstRun, NodeFilter.SHOW_TEXT);
@@ -308,12 +385,54 @@ export function paintNativeGlyphs(
             valid = false;
             break;
           }
-          const local = Math.round(
-            (rect.top - origin) / scale + cell.offset + lineIndex * cell.height,
-          );
+          const local = Math.round(paragraphOffset + cell.offset + lineIndex * cell.height);
           glyph.baseline = Math.round((origin + local * scale) * dpr) / dpr;
         }
       if (!valid) continue;
+      if (anchored && cell.anchor?.horizontalFrame) {
+        const frame = cell.anchor.horizontalFrame;
+        const plain = ![
+          css.paddingLeft,
+          css.paddingRight,
+          css.marginLeft,
+          css.marginRight,
+          css.textIndent,
+        ].some((value) => parseFloat(value));
+        const same =
+          Math.abs((rect.left - bounds.left) / scale - frame.left) < 1 / 16 &&
+          Math.abs(rect.width / scale - frame.width) < 1 / 16;
+        const factor = ['center', '-webkit-center'].includes(css.textAlign)
+          ? 0.5
+          : ['right', 'end', '-webkit-right'].includes(css.textAlign)
+            ? 1
+            : ['left', 'start', '-webkit-left'].includes(css.textAlign)
+              ? 0
+              : undefined;
+        if (plain && same && factor !== undefined) {
+          const lines = new Map<number, { plan: Plan; glyph: Glyph }[]>();
+          for (const plan of group)
+            for (const glyph of plan.glyphs) {
+              const line = lines.get(glyph.baseline) ?? [];
+              line.push({ plan, glyph });
+              lines.set(glyph.baseline, line);
+            }
+          for (const line of lines.values()) {
+            if (new Set(line.map((item) => item.plan)).size !== 1) continue;
+            const first = line[0].glyph,
+              last = [...line].reverse().find((item) => !/^\s$/u.test(item.glyph.text))?.glyph;
+            if (!last) continue;
+            // Wrapped trailing spaces retain their DOM advance but do not
+            // contribute to the line's visual centering in PowerPoint.
+            const width = last.nextLocalX - first.localX,
+              grid = line[0].plan.originGrid;
+            const correction = frame.left + (frame.width - width) * factor - first.localX;
+            for (const { glyph } of line)
+              glyph.x =
+                bounds.left +
+                (Math.floor((glyph.localX + correction) * grid + 1e-7) / grid) * scale;
+          }
+        }
+      }
     } else if (group.length === 1 && cell.horizontalFrame) {
       const frame = cell.horizontalFrame;
       const plain = ![

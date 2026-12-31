@@ -57,6 +57,40 @@ describe('native glyph paragraph ownership', () => {
     expect(ctx.nativeGlyphRuns[0].grid).toBe(ctx.nativeGlyphRuns[1].grid);
   });
 
+  it('records an anchored physical line descent without duplicating a paragraph run', () => {
+    const { paragraph, runs, ctx } = fixture();
+    recordNativeGlyphParagraph(paragraph, runs, 'Fixture', 48, 36, ctx);
+    recordNativeGlyphParagraph(paragraph, runs, 'Fixture', 48, 36, ctx, {
+      frame: { top: 20.17, height: 190.4, anchor: 'b' },
+      descent: 6.4,
+      trimEdge: true,
+      horizontalFrame: { left: 30.13, width: 200.4 },
+    });
+    expect(ctx.nativeGlyphRuns).toHaveLength(1);
+    expect(ctx.nativeGlyphRuns[0].grid).toMatchObject({
+      mode: 'paragraph',
+      anchor: {
+        frame: { top: 20.17, height: 190.4, anchor: 'b' },
+        descent: 6.4,
+        trimEdge: true,
+        horizontalFrame: { left: 30.13, width: 200.4 },
+      },
+    });
+  });
+
+  it.each([
+    { frame: { top: 0, height: -1, anchor: 'b' as const }, descent: 6.4, trimEdge: true },
+    { frame: { top: NaN, height: 100, anchor: 'ctr' as const }, descent: 6.4, trimEdge: true },
+    { frame: { top: 0, height: 100, anchor: 'b' as const }, descent: NaN, trimEdge: false },
+  ])('retains the prior registration when anchored metadata is invalid: %j', (anchor) => {
+    const { paragraph, runs, ctx } = fixture();
+    recordNativeGlyphParagraph(paragraph, runs, 'Fixture', 48, 36, ctx);
+    const original = ctx.nativeGlyphRuns[0];
+    recordNativeGlyphParagraph(paragraph, runs, 'Fixture', 48, 36, ctx, anchor);
+    expect(ctx.nativeGlyphRuns).toEqual([original]);
+    expect(ctx.nativeGlyphRuns[0]).toBe(original);
+  });
+
   it.each([
     { syntheticBold: true },
     { syntheticBold: undefined },

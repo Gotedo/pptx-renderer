@@ -37,6 +37,7 @@ import {
   recordNativeGlyphParagraph,
   recordNativeGlyphSingleLine,
   type NativeHorizontalFrame,
+  type NativeParagraphAnchor,
 } from './NativeGlyphState';
 
 // ---------------------------------------------------------------------------
@@ -1726,6 +1727,8 @@ interface RenderTextBodyOptions {
   isShapeText?: boolean;
   /** Authored content frame in slide pixels, before browser layout rounding. */
   nativeHorizontalFrame?: NativeHorizontalFrame;
+  /** Authored content top and available height, before browser line-box rounding. */
+  nativeVerticalFrame?: { top: number; height: number };
   /** When set, used as text color when the run has no explicit color (e.g. table style tcTxStyle). */
   cellTextColor?: string;
   /** When set, applies bold from table style tcTxStyle (overrides inherited, yields to explicit run rPr). */
@@ -1794,10 +1797,9 @@ export function renderTextBody(
   options?: RenderTextBodyOptions,
 ): void {
   const textBody = resolveTextFields(sourceTextBody, ctx);
-  const topNativeAnchor =
-    (textBody.bodyProperties?.attr('anchor') ??
-      textBody.layoutBodyProperties?.attr('anchor') ??
-      't') === 't';
+  const nativeTextAnchor =
+    textBody.bodyProperties?.attr('anchor') ?? textBody.layoutBodyProperties?.attr('anchor') ?? 't';
+  const topNativeAnchor = nativeTextAnchor === 't';
   const layoutPh = placeholder
     ? findMatchingLayoutPlaceholder(
         ctx.layout.placeholders.map((entry) => entry.node),
@@ -3116,7 +3118,28 @@ export function renderTextBody(
         const line = px * 1.2 * nativeLineRatio!;
         const baseline = measureCssLineBaseline(font, line, m);
         const shift = line * 0.75 - baseline;
-        if (topNativeAnchor)
+        const nativeBounds = ctx.fontFaceMetrics?.(
+          paragraphFonts[0],
+          !!paragraphRunStyle.bold,
+          !!paragraphRunStyle.italic,
+        )?.lineMetrics;
+        const anchor: NativeParagraphAnchor | undefined =
+          options?.nativeVerticalFrame &&
+          nativeBounds &&
+          (nativeTextAnchor === 'ctr' || nativeTextAnchor === 'b')
+            ? {
+                frame: { ...options.nativeVerticalFrame, anchor: nativeTextAnchor },
+                // The trailing edge uses the font's share of its default 1.2em
+                // line unit, rather than Canvas's integer em-box descent.
+                descent:
+                  (px * 1.2 * nativeBounds.descent) / (nativeBounds.ascent + nativeBounds.descent),
+                trimEdge:
+                  !!options.trimOuterParagraphSpacing &&
+                  paragraphIndex === textBody.paragraphs.length - 1,
+                horizontalFrame: options.nativeHorizontalFrame,
+              }
+            : undefined;
+        if (topNativeAnchor || anchor)
           recordNativeGlyphParagraph(
             paraDiv,
             nativePaintRuns,
@@ -3124,6 +3147,7 @@ export function renderTextBody(
             line,
             line * 0.75,
             ctx,
+            anchor,
           );
         paraDiv.style.fontFamily = family;
         paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';

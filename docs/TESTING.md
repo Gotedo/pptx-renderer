@@ -2563,3 +2563,67 @@ full-deck target remains incomplete. Evidence is under
 summaries in `singleline-production-native-summary.json`. Original PPTX/PDF/PNG
 references, font inputs and reviewer notes remain unchanged. The live API also
 has prepared artifacts for all 59 pages, 32 at 0.99 and zero evaluation/oracle errors.
+
+### Physical descent in multiline anchor blocks
+
+Center/bottom anchored percentage-line cells now resolve their logical block
+height from authored frame coordinates, paragraph spacing and unrounded native
+line heights. Last-edge trimming uses the font's descent share of its default
+1.2em Office line unit, rather than Canvas's integer em-box descent. Quantize the
+cumulative baseline offsets after positioning the block; rounding the frame or
+the entire block height is a different operation and fails native controls.
+
+For example, Avenir at 36pt has a default line descent of
+`57.6 * 512 / (1972 + 512) = 11.8724637681px`. Seven 150% cells in the original
+fractional bottom frame produce a block of 595.0724637681px. The resulting native
+baselines are `[152, 238, 325, 411, 497, 584, 670]`. This explains the original
+slide 56 counterexample while retaining all 24 independently varied frame-height
+and 15 terminal-style observations.
+
+The lazy painter caches each frame's resolved grid. Every paragraph must have
+an inspected cell and supported paint before the shared anchor is used. Missing
+coverage, synthetic styles, leading/trailing empty paragraphs, decorated runs,
+mixed sizes within a paragraph, metric overrides and changed host geometry
+retain their DOM paint. Separate paragraphs may use different sizes. Plain lines
+with one shaping run also use authored horizontal geometry; wrapped trailing
+spaces retain their text/advance but are excluded from visual centering.
+
+```bash
+corepack pnpm build
+corepack pnpm exec vitest run --maxWorkers=1
+PLAYWRIGHT_CHANNEL=chrome corepack pnpm exec playwright test \
+  --config test/browser/playwright.config.ts \
+  test/browser/native-anchored-glyph-paint.spec.ts \
+  test/browser/native-single-line-glyph-paint.spec.ts \
+  test/browser/native-body-glyph-paint.spec.ts \
+  test/browser/default-anchor-baselines.spec.ts \
+  test/browser/preset-text-rectangles.spec.ts \
+  test/browser/font-advances.spec.ts test/browser/authored-underlines.spec.ts \
+  --workers=1
+```
+
+All 4,460 unit tests and 161 source/built browser checks pass. The new browser
+matrix covers 96 combinations of point size, zoom, anchor, wrap/soft-break/
+paragraph flow and clipping, plus whole-frame fallbacks, varied paragraph sizes,
+detached readiness and cancellation. Build, typecheck, lint, package verification
+and publint pass; the browser entry remains at 496.89kB within its 500kB budget.
+
+Production Canvas-call measurements match all 183 independently observed native
+first baselines: 144 wrapped/soft-break/paragraph cases, 24 height variations and
+15 terminal-style cases. This verifies anchor placement rather than full glyph
+fidelity. Whole-glyph RGB SSIM improves in 89 of the 144 wrapped controls, stays
+unchanged in 48, and declines in seven Trebuchet regular cases (maximum 0.01015).
+Those glyph/advance residuals remain open; matching baselines alone must not be
+reported as pixel-perfect text. Local evidence includes
+`docs/agent-tmp/teach-music/anchored-production-baselines.json` and the wrapped
+control directory's `anchored-production-metrics.json`.
+
+The normal, unmodified renderer capture improves original pages 5, 24, 56 and 57;
+all other 55 screenshots are byte-identical to the preceding accepted capture.
+Mean RGB SSIM rises to 0.98798188, with slide 56 at 0.95779913 and slide 57 at
+0.96624085. The count remains 32/59 at 0.99, none is pixel-perfect and the full
+goal remains incomplete. The table images on the critical slides remain a large
+source of residual differences. Full-page evidence is in
+`docs/agent-tmp/teach-music/anchored-integrated-final-all/`. The live API has
+prepared artifacts for all 59 pages with zero evaluation/oracle errors. Original
+PPTX/PDF/PNG references, font inputs and reviewer notes remain unchanged.

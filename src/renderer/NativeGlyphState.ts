@@ -1,4 +1,5 @@
 import type { RenderContext } from './RenderContext';
+import type { NativeAnchoredFrame } from './AnchoredTextLayout';
 
 export interface NativeFontReference {
   family: string;
@@ -11,11 +12,17 @@ export interface NativeHorizontalFrame {
   left: number;
   width: number;
 }
+export interface NativeParagraphAnchor {
+  frame: NativeAnchoredFrame;
+  descent: number;
+  trimEdge: boolean;
+  horizontalFrame?: NativeHorizontalFrame;
+}
 export type ParagraphGrid = {
   first: HTMLElement;
   paragraph: HTMLElement;
 } & (
-  | { mode: 'paragraph'; height: number; offset: number }
+  | { mode: 'paragraph'; height: number; offset: number; anchor?: NativeParagraphAnchor }
   | { mode: 'single'; horizontalFrame?: NativeHorizontalFrame }
 );
 
@@ -30,6 +37,7 @@ export function recordNativeGlyphParagraph(
   height: number,
   offset: number,
   ctx: PaintContext,
+  anchor?: NativeParagraphAnchor,
 ): void {
   if (!ctx.nativeGlyphRuns || !(height > 0) || !Number.isFinite(height) || !Number.isFinite(offset))
     return;
@@ -37,7 +45,29 @@ export function recordNativeGlyphParagraph(
   // that line's position has an independently verified native grid.
   const first = runs[0]?.element;
   if (!first?.textContent?.trim()) return;
-  recordRuns(runs, family, { mode: 'paragraph', height, offset, first, paragraph }, ctx);
+  if (
+    anchor &&
+    (!Number.isFinite(anchor.frame.top) ||
+      !Number.isFinite(anchor.frame.height) ||
+      anchor.frame.height < 0 ||
+      !['t', 'ctr', 'b'].includes(anchor.frame.anchor) ||
+      !Number.isFinite(anchor.descent) ||
+      anchor.descent < 0)
+  )
+    return;
+  recordRuns(
+    runs,
+    family,
+    {
+      mode: 'paragraph',
+      height,
+      offset,
+      first,
+      paragraph,
+      ...(anchor ? { anchor: { ...anchor, frame: { ...anchor.frame } } } : {}),
+    },
+    ctx,
+  );
 }
 
 /** A verified single line keeps its connected baseline, including center/bottom

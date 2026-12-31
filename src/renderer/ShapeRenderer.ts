@@ -3222,6 +3222,7 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
       let verticalTextMode: DrawingMLVerticalTextMode | undefined;
       let textAnchor: string | null | undefined;
       let nativeHorizontalFrame: { left: number; width: number } | undefined;
+      let nativeVerticalFrame: { top: number; height: number } | undefined;
       const isSingleLineSpAutoFit =
         !!hasSpAutoFit && !hasNormAutofit && isSingleLineTextBody(textBody);
       const hasCenteredParagraphs = hasExplicitCenteredParagraph(textBody);
@@ -3292,6 +3293,10 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
             left: node.position.x + (textBounds?.x ?? 0) + leftPad,
             width: (textBounds?.w ?? node.size.w) - leftPad - rightPad,
           };
+          nativeVerticalFrame = {
+            top: node.position.y + (textBounds?.y ?? 0) + effectiveTopPad,
+            height: (textBounds?.h ?? node.size.h) - effectiveTopPad - effectiveBottomPad,
+          };
         }
 
         // Vertical text support (bodyPr@vert)
@@ -3361,6 +3366,7 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
       const textOptions = {
         isShapeText: true,
         ...(nativeHorizontalFrame ? { nativeHorizontalFrame } : {}),
+        ...(nativeVerticalFrame ? { nativeVerticalFrame } : {}),
         trimOuterParagraphSpacing: !parseOoxmlBool(
           bodyPr?.attr('spcFirstLastPara') ?? fallbackBp?.attr('spcFirstLastPara'),
         ),
