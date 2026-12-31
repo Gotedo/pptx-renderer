@@ -2235,3 +2235,64 @@ Isolating nearest glyph size while retaining browser X origins also regresses
 unchanged integer sizes introduces small differences of its own. This second
 probe is likewise unaccepted; exact isolated masks do not establish a correct
 text paint path or paragraph baseline contract.
+
+### Native body baseline interaction controls
+
+`generate_body_baseline_controls.py OUTPUT_DIRECTORY` creates observation-only
+Arial controls for default/100/107% spacing, no autofit/empty normAutofit/scaled
+normAutofit/reduced line spacing, separate paragraphs/soft breaks/physical wraps,
+regular/bold text and omitted/enabled `spcFirstLastPara`. Every case has four
+physical lines of repeated H glyphs. Default point sizes 20/24/32/55 produce
+576 cases on 288 slides. Repeat `--points`, `--fit`, `--spacing` or `--pattern`
+to select an interaction set without modifying the generator.
+
+```bash
+test/e2e/.venv/bin/python test/e2e/scripts/generate_body_baseline_controls.py \
+  docs/agent-tmp/teach-music/body-baseline-controls --points 24 --points 55
+```
+
+This selection produces 288 cases on 144 slides, including the font sizes and
+reduction used by the difficult source pages. The generator refuses to overwrite
+source/metadata and preserves DrawingML fill/effect/font order and exclusive
+autofit choices. Compare unzipped package parts and case metadata for
+reproducibility. Authored widths use the previously observed whole-point autofit
+size to force wrapping; the predicted size is recorded as a prediction and does
+not replace native output. Export directly through installed PowerPoint to
+1280×720 PNGs and a diagnostic PDF, retaining source, export, tool, font and browser
+hashes. Keep these binaries ignored.
+
+The native export has four physical lines in all 288 cases. With zero paragraph
+margins, all 144 omitted/enabled edge-spacing pairs have identical ink and
+background pixels after cropping their authored case coordinates. This is not a
+general equivalence of the edge-spacing flag: it controls first/last paragraph
+spacing when nonzero paragraph margins are present, as described in
+[the Open XML property documentation](https://learn.microsoft.com/dotnet/api/documentformat.openxml.drawing.bodyproperties.useparagraphspacing).
+
+The new native font-advance measurements distinguish `hhea` ascent/descent from
+Windows clipping metrics and honor `USE_TYPO_METRICS` when selected by the font.
+Combining that ratio, nearest glyph raster size and a rounded cumulative line
+offset exactly reproduces 144/160 full glyph crops, with the remaining 16 using
+synthetic bold. Using Windows clipping metrics for every face reproduces only
+126/160. Keep Aptos in this inverse matrix so a Windows-only model cannot pass.
+
+In the larger Arial body matrix, the font-ratio model predicts 1128/1152 native
+baselines exactly (264/288 complete cases). The 24 remaining fourth-line
+differences are one pixel in reduced default/100% cases near a rounding boundary;
+do not tune an empirical offset to erase them. Separately, the earlier 144
+fractional-origin controls establish two rounding stages for their first baseline:
+round the relative line offset, then add the frame origin and round to raster
+pixels. This matches 144/144 first baselines; rounding the combined coordinate
+once matches only 90/144. These are measured runtime contracts, not all-font or
+all-paragraph parity claims.
+
+A browser font-ratio prototype improves SSIM in 156/288 body controls and leaves
+132 unchanged, but regresses original slides 31, 40 and 53. A combined glyph-paint
+prototype also exposes two cross-layer requirements: clip to the native text
+frame while preserving shape stacking, and place paint outside the text
+container's autofit measurements. Paragraph-only clipping rejects valid
+overhanging ink. Preserve real font coverage for typographic punctuation and
+keep missing-glyph, decoration, ligature, synthetic-style and terminal-paragraph
+font behavior in the next interaction matrix. Switching the paint from the
+derived advance face to its original physical face leaves all 10 font-advance
+page PNGs and 11 sampled source PNGs unchanged. None of these prototypes is accepted; the original deck
+remains at 20/59 slides with SSIM ≥0.99.
