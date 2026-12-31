@@ -2137,3 +2137,58 @@ the horizontal probe. Neither probe is accepted into the renderer. Future work
 must preserve existing baseline corrections, decorations, fallback runs,
 ligatures, frame alignment, zoom and lifecycle behavior, and verify the full
 deck. The accepted Teach-Music result remains 20/59 pages at or above 0.99.
+
+### Native font origin and fractional phase controls
+
+`generate_font_origin_controls.py OUTPUT_DIRECTORY` creates 144 observation-only
+cases on 36 slides. It combines Arial/Avenir Next LT Pro, 20/36pt, regular/bold,
+left/center/right alignment, 100/110/150% spacing and two fractional frame origins.
+Each case contains repeated H glyphs with kerning disabled, AV pairs with kerning
+enabled, and mixed-width text. Positions in `cases.json` reflect the actual EMU
+coordinates. Existing source or metadata files are preserved. Compare regenerated
+package parts and metadata rather than ZIP timestamps when checking reproducibility.
+
+```bash
+test/e2e/.venv/bin/python test/e2e/scripts/generate_font_origin_controls.py \
+  docs/agent-tmp/font-origin-controls
+```
+
+Export the generated source directly through native PowerPoint to 1280×720 PNGs
+and a diagnostic PDF before evaluating it. Retain the generator/source, native
+export, application version, font profile/files, renderer and browser hashes. The
+matrix supplements the original presentation; its scores do not count toward
+the original presentation's acceptance target.
+
+The CoreText tool also supports an independent X-phase sweep, without a control
+directory or PDF. Sizes are CSS pixels, not points. It fixes Y, samples fractional
+X positions in `[0,1)`, and records both normalized ink-mask hashes and absolute
+ink positions, with quantization enabled and disabled:
+
+```bash
+test/e2e/.venv/bin/python test/e2e/scripts/probe_native_font_raster.py \
+  --phase-sweep --family Arial --family 'Avenir Next LT Pro' \
+  --phase-size 32 --phase-size 33.3333 --phase-size 33.334 --phase-size 40 \
+  --phase-steps 16 \
+  --font-profile test/e2e/testdata/font-profiles/teach-music/fonts-v7.json \
+  --output docs/agent-tmp/native-font-phases.json
+```
+
+`--family` and `--phase-size` are repeatable; omitting them uses all configured
+faces and the default size set. `--phase-steps` accepts 4, 8, 16, 32 or 64 samples.
+Reports retain the tool, profile and physical-font hashes and reject changed
+inputs or an existing output file. This macOS diagnostic measures the local
+CoreText runtime, independently of browser rendering or presentation acceptance.
+
+In the measured runtime, all 14 selected regular/bold/italic faces across Arial,
+Avenir Next LT Pro, Segoe UI and Trebuchet MS produced two normalized H masks at
+32, 33 and 33.3333px, but one at 33.334, 34 and 36px with quantization enabled.
+Fractional sizes can still change absolute ink position while retaining a single
+normalized mask. These sampled observations are not a portable font-size rule.
+
+A subsequent per-glyph integer-X prototype improved SSIM in all 144 earlier
+wrapped controls but regressed 29 of 40 native font-advance controls and seven
+original slides. Preserving only shaping-run origins also regressed original
+slides. Both implementations were removed; the accepted renderer and its 20/59
+result remain unchanged. Future raster changes must validate size-dependent
+phases, shaping advances, alignment, baseline placement and container behavior
+against both native matrices and every original slide.

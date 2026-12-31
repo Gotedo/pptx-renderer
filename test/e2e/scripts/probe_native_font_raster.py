@@ -136,6 +136,7 @@ def probe(options) -> dict:
     folder, base = options.directory, options.font_base
     inputs = {path: sha256(path) for path in [
         folder / 'source.pptx', folder / 'cases.json', folder / 'native.pdf', options.font_profile,
+        Path(__file__).resolve(),
     ]}
     with ZipFile(folder / 'source.pptx') as package:
         slide_size = ElementTree.fromstring(package.read('ppt/presentation.xml')).find(
@@ -239,6 +240,7 @@ def probe(options) -> dict:
         )
     return dict(
         schemaVersion=1, planningMode='observation-only', generatedAt=datetime.now(timezone.utc).isoformat(),
+        toolSha256=inputs[Path(__file__).resolve()],
         platform=platform.platform(), glyph=options.glyph, foreground=options.foreground,
         background=options.background, sourceSha256=sha256(folder / 'source.pptx'),
         casesSha256=sha256(folder / 'cases.json'), pdfSha256=sha256(folder / 'native.pdf'),
@@ -248,9 +250,82 @@ def probe(options) -> dict:
     )
 
 
+def phase_sweep(options) -> dict:
+    """Observe the native rasterizer directly; these are not acceptance scores."""
+    if options.output.exists():
+        raise FileExistsError(f'Preserving existing report: {options.output}')
+    if len(options.glyph) != 1:
+        raise ValueError('--glyph must contain one Unicode character')
+    sizes = options.phase_size or [20, 24, 26.6666666667, 32, 36, 40, 42.6666666667, 48]
+    if any(not math.isfinite(v) or not 1 <= v <= 512 for v in sizes):
+        raise ValueError('Phase sizes must be finite CSS pixel sizes in [1, 512]')
+    profile = json.loads(options.font_profile.read_text())
+    script = Path(__file__).resolve()
+    inputs = {options.font_profile: sha256(options.font_profile), script: sha256(script)}
+    rows = []
+    runtime = CoreText()
+    try:
+        for face in profile['fontFaces']:
+            if options.family and face['family'] not in options.family:
+                continue
+            path = options.font_base / face['path']
+            inputs[path] = sha256(path)
+            with TTFont(path) as font:
+                glyph_name = font.getBestCmap().get(ord(options.glyph))
+                if not glyph_name:
+                    continue
+                glyph_id = font.getGlyphID(glyph_name)
+                postscript_name = font['name'].getDebugName(6)
+            data = path.read_bytes()
+            for pixels in sizes:
+                extent = math.ceil(pixels * 3 + 32)
+                for quantized in [False, True]:
+                    phases = []
+                    for step in range(options.phase_steps):
+                        phase = step / options.phase_steps
+                        bitmap = runtime.render(
+                            data, glyph_id, pixels, (pixels + 8 + phase, pixels * 2 + 8),
+                            extent, extent, options.foreground, options.background, quantized,
+                        )
+                        ink = np.abs(bitmap.astype(int) - np.array(options.background)).max(axis=2)
+                        yy, xx = np.where(ink > 2)
+                        if not len(xx):
+                            raise ValueError(f'No raster ink for {face["family"]}/{options.glyph}')
+                        patch = bitmap[yy.min():yy.max() + 1, xx.min():xx.max() + 1]
+                        phases.append(dict(
+                            x=phase, left=int(xx.min()), top=int(yy.min()),
+                            shape=list(patch.shape[:2]),
+                            maskSha256=hashlib.sha256(patch.tobytes()).hexdigest(),
+                        ))
+                    rows.append(dict(
+                        family=face['family'], descriptors=face.get('descriptors', {}),
+                        postscriptName=postscript_name,
+                        path=str(path), fontSha256=inputs[path], glyphID=glyph_id,
+                        pixels=pixels, quantized=quantized,
+                        distinctMasks=len({p['maskSha256'] for p in phases}),
+                        distinctStates=len({(p['left'], p['top'], p['maskSha256']) for p in phases}),
+                        phases=phases,
+                    ))
+    finally:
+        runtime.close()
+    if not rows:
+        raise ValueError('No configured face matches the requested families and glyph')
+    if any(sha256(path) != digest for path, digest in inputs.items()):
+        raise RuntimeError('An input changed during the phase sweep; discarding measurements')
+    return dict(
+        schemaVersion=1, planningMode='observation-only',
+        generatedAt=datetime.now(timezone.utc).isoformat(), platform=platform.platform(),
+        glyph=options.glyph, fontProfileSha256=inputs[options.font_profile],
+        toolSha256=inputs[script],
+        foreground=options.foreground, background=options.background,
+        protocol='fixed Y; X phase in [0,1) CSS px; smoothing/subpixel positioning enabled; no image rescaling',
+        rows=rows,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('directory', type=Path, nargs='?', help='Native control matrix (required for PNG crop mode)')
     parser.add_argument('--font-profile', type=Path, required=True)
     parser.add_argument('--font-base', type=Path, default=Path(__file__).resolve().parents[1] / 'testdata')
     parser.add_argument('--output', type=Path, required=True)
@@ -258,11 +333,24 @@ def main():
     parser.add_argument('--case', action='append', help='Repeatable exact/glob case filter')
     parser.add_argument('--foreground', type=rgb, default=(220, 20, 40))
     parser.add_argument('--background', type=rgb, default=(245, 245, 245))
+    parser.add_argument('--phase-sweep', action='store_true', help='Probe native X phase bins instead of PNG crops')
+    parser.add_argument('--phase-size', action='append', type=float, help='Repeatable CSS pixel font size')
+    parser.add_argument('--phase-steps', type=int, choices=[4, 8, 16, 32, 64], default=16)
+    parser.add_argument('--family', action='append', help='Repeatable exact configured family for phase sweeps')
     options = parser.parse_args()
-    report = probe(options)
+    if not options.phase_sweep and options.directory is None:
+        parser.error('directory is required unless --phase-sweep is selected')
+    if options.phase_sweep and options.case:
+        parser.error('--case selects PNG crop cases; use --family for a phase sweep')
+    report = phase_sweep(options) if options.phase_sweep else probe(options)
     options.output.parent.mkdir(parents=True, exist_ok=True)
     options.output.write_text(json.dumps(report, indent=2) + '\n')
-    print(json.dumps(dict(glyphs=len(report['rows']), summary=report['summary']), indent=2))
+    if options.phase_sweep:
+        print(json.dumps([dict(family=r['family'], descriptors=r['descriptors'], pixels=r['pixels'],
+                               distinctMasks=r['distinctMasks'], distinctStates=r['distinctStates'])
+                          for r in report['rows'] if r['quantized']], indent=2))
+    else:
+        print(json.dumps(dict(glyphs=len(report['rows']), summary=report['summary']), indent=2))
 
 
 if __name__ == '__main__':
