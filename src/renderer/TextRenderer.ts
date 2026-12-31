@@ -32,6 +32,7 @@ import { applyFractionFontFallback, applyMusicalSymbolFontFallback } from './Fra
 import { alignSingleLineTableText, type ParagraphFontAlignment } from './TableTextLayout';
 import { defaultNumberBaselineOffset } from './NumberedTextLayout';
 import { percentageLineCell } from './PercentageTextLayout';
+import { singleLineBaselineOffset } from './SingleLineTextLayout';
 
 // ---------------------------------------------------------------------------
 // Style Inheritance Helpers
@@ -1126,6 +1127,102 @@ interface PercentageParagraphRow {
   faces: { family: string | undefined; bold: boolean; italic: boolean; text: string }[];
 }
 
+interface DefaultSingleLineParagraph {
+  paragraph: HTMLElement;
+  runs: { element: HTMLElement; bold: boolean; italic: boolean }[];
+  points: number;
+  family: string;
+  bold: boolean;
+  italic: boolean;
+  text: string;
+}
+
+/** Paint one default line on the native raster baseline, keeping the original
+ * frame, anchor, inline advances and paragraph flow. */
+function alignDefaultSingleLine(row: DefaultSingleLineParagraph, ctx: RenderContext): void {
+  const root = ctx.measurementRoot;
+  const metrics = ctx.fontFaceMetrics?.(row.family, row.bold, row.italic);
+  if (
+    !root ||
+    ctx.groupDepth ||
+    ctx.signal?.aborted ||
+    !metrics?.windowsLineMetrics ||
+    metrics.syntheticBold !== false ||
+    !metrics.hasGlyph ||
+    [...row.text].some((char) => !/\s/u.test(char) && !metrics.hasGlyph!(char.codePointAt(0)!))
+  )
+    return;
+  withConnectedTextMeasurement(row.paragraph, ctx, () => {
+    const box = root.getBoundingClientRect(),
+      scale = box.height / ctx.presentation.height;
+    if (
+      !Number.isFinite(scale) ||
+      scale <= 0 ||
+      Math.abs(box.width / ctx.presentation.width - scale) > 1e-4
+    )
+      return;
+    for (
+      let ancestor: HTMLElement | null = row.paragraph;
+      ancestor;
+      ancestor = ancestor.parentElement
+    ) {
+      const transform = getComputedStyle(ancestor).transform;
+      if (transform && transform !== 'none') {
+        if (typeof DOMMatrixReadOnly === 'undefined') return;
+        const m = new DOMMatrixReadOnly(transform);
+        if (
+          !m.is2D ||
+          m.b ||
+          m.c ||
+          m.a <= 0 ||
+          m.d <= 0 ||
+          (ancestor !== root && root.contains(ancestor) && (m.a !== 1 || m.d !== 1))
+        )
+          return;
+      }
+    }
+    if (hasWrappedTextRuns(row.paragraph, row.runs, ctx)) return;
+    const paragraphCss = getComputedStyle(row.paragraph);
+    if (parseFloat(paragraphCss.marginTop) || parseFloat(paragraphCss.marginBottom)) return;
+    const parent = row.paragraph.parentElement;
+    if (!parent) return;
+    const frame = parent.getBoundingClientRect(),
+      css = getComputedStyle(parent);
+    const anchor = ['normal', 'start', 'flex-start', 'flow-start'].includes(css.justifyContent)
+      ? 't'
+      : css.justifyContent === 'center'
+        ? 'ctr'
+        : ['end', 'flex-end', 'flow-end'].includes(css.justifyContent)
+          ? 'b'
+          : undefined;
+    if (!anchor) return;
+    const top = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.borderTopWidth) || 0),
+      bottom = (parseFloat(css.paddingBottom) || 0) + (parseFloat(css.borderBottomWidth) || 0);
+    const offset = singleLineBaselineOffset(
+      row.points,
+      anchor,
+      frame.height / scale - top - bottom,
+      metrics.windowsLineMetrics!,
+    );
+    if (offset === undefined) return;
+    const run = row.runs.find((item) => item.element.textContent?.trim());
+    if (!run) return;
+    const marker = document.createElement('span');
+    marker.style.cssText =
+      'display:inline-block;width:0;height:0;font-size:0;line-height:0;vertical-align:baseline;margin:0;padding:0;border:0';
+    run.element.append(marker);
+    const current = (marker.getBoundingClientRect().top - box.top) / scale;
+    marker.remove();
+    run.element.normalize();
+    if (!Number.isFinite(current)) return;
+    const delta = (frame.top - box.top) / scale + top + offset - current;
+    for (const item of row.runs) {
+      item.element.style.position = 'relative';
+      item.element.style.top = `${(parseFloat(item.element.style.top) || 0) + delta}px`;
+    }
+  });
+}
+
 /** A verified prefix owns one cumulative grid. Stop at unsupported layout rather
  * than carrying an estimated advance into subsequent paragraphs. */
 function alignPercentageParagraphs(
@@ -1745,6 +1842,7 @@ export function renderTextBody(
   const numberTaskOffset = ctx.asyncTasks?.length ?? 0;
   const percentageRows: PercentageParagraphRow[] = [];
   const percentageTaskOffset = ctx.asyncTasks?.length ?? 0;
+  let defaultSingleLine: DefaultSingleLineParagraph | undefined;
 
   for (const [paragraphIndex, paragraph] of textBody.paragraphs.entries()) {
     const paraDiv = document.createElement('div');
@@ -3532,6 +3630,54 @@ export function renderTextBody(
           (face) => face.valid && face.family && !ctx.usedEmbeddedFontFamilies?.has(face.family),
         ),
     });
+    if (
+      textBody.paragraphs.length === 1 &&
+      options?.isShapeText &&
+      !options?.isVerticalText &&
+      !options?.isTableText &&
+      fontScale === 1 &&
+      getEffectiveBodyPrChild(textBody, 'noAutofit')?.exists() &&
+      !hasExplicitMetricUnit &&
+      !merged.rtl &&
+      !bulletPrefix &&
+      (!merged.fontAlignment ||
+        merged.fontAlignment === 'auto' ||
+        merged.fontAlignment === 'base') &&
+      merged.lineHeightPercent === undefined &&
+      !merged.lineHeightAbsolute &&
+      (!percentageAnchor || ['t', 'ctr', 'b'].includes(percentageAnchor)) &&
+      paragraphFonts?.[0] &&
+      !ctx.usedEmbeddedFontFamilies?.has(paragraphFonts[0]) &&
+      paragraph.runs.some((run) => !!run.text?.trim()) &&
+      paragraph.runs.every((run) => {
+        if (
+          run.math ||
+          run.properties?.child('sym').exists() ||
+          (run.text && /[^\u0020-\u024f\u2000-\u218f]/u.test(run.text))
+        )
+          return false;
+        const style = { ...defaultRunStyle };
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return (
+          !style.baseline &&
+          style.fontSize === paragraphRunStyle.fontSize &&
+          !!style.bold === !!paragraphRunStyle.bold &&
+          !!style.italic === !!paragraphRunStyle.italic &&
+          JSON.stringify(style.fontFamilyStack ?? style.fontFamily) ===
+            JSON.stringify(paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily)
+        );
+      })
+    ) {
+      defaultSingleLine = {
+        paragraph: paraDiv,
+        runs: nativePaintRuns,
+        points: effectiveFontSize,
+        family: paragraphFonts[0],
+        bold: !!paragraphRunStyle.bold,
+        italic: !!paragraphRunStyle.italic,
+        text: paragraph.runs.map((run) => run.text ?? '').join(''),
+      };
+    }
     container.appendChild(paraDiv);
     for (const candidate of terminalHangingCandidates) {
       scheduleTerminalHangingPunctuation(paraDiv, candidate.element, candidate.text, ctx);
@@ -3546,6 +3692,11 @@ export function renderTextBody(
         explicitTabAxis,
       );
     }
+  }
+  if (ctx.asyncTasks && defaultSingleLine && ctx.measurementRoot && ctx.fontFaceMetrics) {
+    const row = defaultSingleLine,
+      prior = ctx.asyncTasks.slice(numberTaskOffset);
+    ctx.asyncTasks.push(Promise.allSettled(prior).then(() => alignDefaultSingleLine(row, ctx)));
   }
   if (ctx.asyncTasks && percentageRows[0]?.eligible && ctx.measurementRoot && ctx.fontFaceMetrics) {
     const prior = ctx.asyncTasks.slice(percentageTaskOffset);

@@ -1937,3 +1937,49 @@ Teach-Music slide 46 improves from 0.95197 to 0.99237; the other 58 PNGs are
 byte-identical. The controlled full-deck mean is approximately 0.97889, with
 19/59 slides at or above 0.99. The remaining all-slide and exact-layout/background
 requirements are still open.
+
+### Default single-line text anchors
+
+`generate_default_anchor_controls.py OUTPUT_DIRECTORY` generates 96 native cases
+on 24 slides: ordinary text boxes and title placeholders, four font families,
+18/36pt, regular/bold, and top/center/bottom anchors. `--compact` generates the
+same matrix in short frames, including frames shorter than the nominal line
+cell. Both matrices reproduce all package parts and case metadata; keep native
+PNG/PDF exports and font binaries ignored.
+
+The native single-line baseline rounds the original Windows ascent share of a
+1.2em cell in slide pixels, using the same metric validation as default numbered
+text. Fractional anchor space is added separately; compact frames may have
+negative anchor space. The correction moves glyph paint after font and inline
+work settles, retaining paragraph flow, frame bounds and inline advances.
+
+The path requires an unscaled, single physical Latin line with default line
+spacing, `noAutofit`, zero paragraph margins, a verified configured face and
+complete glyph coverage. Top/center/bottom anchors and default/baseline font
+alignment are covered. Wrapping, soft breaks, tables, groups, inner scaling,
+rotation, explicit spacing/alignment, unknown or failed fonts, synthetic bold,
+mixed sizes/styles and baseline shifts retain their existing contracts.
+
+`SingleLineTextLayout.test.ts` covers rounding, fractional anchors, compact
+frames and metric validation. `default-anchor-baselines.spec.ts` checks source
+and built entries, title/ordinary containers, zoom, detached readiness, clipping,
+links, highlights and opt-outs. Identical owned fixture fonts loaded as bytes
+and URLs distinguish metadata-dependent paint from unchanged glyph layout.
+The 192 native controls have 92 gains and 100 unchanged cases, with no declines
+in SSIM, foreground IoU or tolerant foreground F1. Matching PDF point coordinates
+alone is insufficient: the rejected point-rounding model regresses native PNGs.
+
+The full Teach-Music comparison improves nine pages and leaves 50 PNGs
+byte-identical. Slide 41 improves from 0.98488 to 0.99375. The controlled mean is
+approximately 0.97960, with 20/59 slides at or above 0.99. The all-slide and exact
+layout/background goals remain open.
+
+When browser jobs overlap, use a persistent Vite server or distinct server ports.
+Two Playwright invocations sharing a managed `webServer` can interrupt each other
+when its owning invocation exits. Diagnose connection failures separately from
+renderer assertions and rerun affected checks against the intended live server.
+
+A long-running Vite server can also retain a transformed `dist/` module after a
+build, because that directory is ignored by its watcher. The anchor browser test
+versions its built-entry URL to verify the current artifact. Compare the served
+module with the actual build when source and built behavior unexpectedly differ.
