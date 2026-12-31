@@ -3,14 +3,14 @@
 The published ESM, CommonJS, and standalone browser bundles include the following
 third-party software.
 
-## emf-converter 5.0.21
+## emf-converter 5.1.3
 
 The standalone browser distribution includes an asynchronously loaded, unmodified
 `emf-converter` decoder under the Apache License 2.0. Renderer-side font-cell and
 viewport normalization is implemented separately in this project.
 
 - Project: <https://github.com/ChristopherVR/emf-converter>
-- Source tag: <https://github.com/ChristopherVR/emf-converter/tree/v5.0.21>
+- Source tag: <https://github.com/ChristopherVR/emf-converter/tree/v5.1.3>
 - License copy: [`licenses/emf-converter-Apache-2.0.txt`](licenses/emf-converter-Apache-2.0.txt)
 - The decoder's bundled-component notices are reproduced unchanged in
   [`licenses/emf-converter-THIRD_PARTY_NOTICES.txt`](licenses/emf-converter-THIRD_PARTY_NOTICES.txt).

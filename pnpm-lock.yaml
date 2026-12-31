@@ -12,8 +12,8 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
       emf-converter:
-        specifier: 5.0.21
-        version: 5.0.21
+        specifier: 5.1.3
+        version: 5.1.3
       jszip:
         specifier: ^3.10.1
         version: 3.10.1
@@ -1162,8 +1162,8 @@ packages:
   echarts@6.0.0:
     resolution: {integrity: sha512-Tte/grDQRiETQP4xz3iZWSvoHrkCQtwqd6hs+mifXcjrCuo2iKWbajFObuLJVBlDIJlOzgQPd1hsaKt/3+OMkQ==}
 
-  emf-converter@5.0.21:
-    resolution: {integrity: sha512-hH9NbttAX7oib9tkBaTCye4UNy1ea+YabtGeh16zr5tlKVwD7DuvQFgaeXx6xw+1oVrJGGctXPWyvAhEfwTQ5w==}
+  emf-converter@5.1.3:
+    resolution: {integrity: sha512-STTvZTOWTpitD2e4oXlpWf6mqL1x7ufWjpx/iVQ6ZfKDieHDPgk5K3oK7JlXRnO/PwehaCTskfm5oJ6GMU0Xrw==}
     hasBin: true
     peerDependencies:
       '@napi-rs/canvas': ^1.0.9
@@ -3212,7 +3212,7 @@ snapshots:
       tslib: 2.3.0
       zrender: 6.0.0
 
-  emf-converter@5.0.21: {}
+  emf-converter@5.1.3: {}
 
   emoji-regex@10.6.0: {}
 

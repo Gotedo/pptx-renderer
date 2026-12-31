@@ -84,8 +84,8 @@ describe('browser distribution contract', () => {
       readJson<{ dependencies: Record<string, string> }>('package.json').dependencies[
         'emf-converter'
       ],
-    ).toBe('5.0.21');
-    expect(readText('THIRD_PARTY_NOTICES.md')).toContain('emf-converter 5.0.21');
+    ).toBe('5.1.3');
+    expect(readText('THIRD_PARTY_NOTICES.md')).toContain('emf-converter 5.1.3');
     expect(readText('licenses/emf-converter-Apache-2.0.txt')).toContain('Apache License');
     expect(readText('licenses/emf-converter-THIRD_PARTY_NOTICES.txt')).toContain('jpeg-js');
   });

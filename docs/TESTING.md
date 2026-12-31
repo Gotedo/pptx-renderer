@@ -2445,3 +2445,57 @@ measurement, so its metrics are reused only after verifying every original and
 rendered PNG hash. The live comparison API separately reports 29 pages at 0.99,
 zero evaluation/oracle errors and prepared cached artifacts for all 59 pages.
 Original PPTX/PDF/PNG references, licensed fonts and reviewer notes are preserved.
+
+### Small EMF+ transform precision
+
+The decoder is pinned to `emf-converter` 5.1.3. Earlier SVG serialization rounded
+all matrix components to three decimal places, collapsing the small linear
+coefficients used by slide 52's two authored dynamics wedges to zero. The
+upstream release retains significant digits for linear coefficients. Existing
+font-cell, viewport and clipping normalization remains in the renderer.
+
+`test/fixtures/emfTinyTransform.ts` builds an owned, font-free EMF+ polyline in
+different coordinate units. An 800000-unit line at scale 0.0001 must remain 80
+device pixels long. Unit assertions cover scale, reflection and rotation through
+ESM and CommonJS decoder entry points. Three assertions fail on the old decoder;
+the ordinary-scale controls already pass. Browser comparisons use an equivalent
+unit-scale image and exercise source/standalone builds, cropping, grouping and
+lazy media. The pixel checks use the native capture's software-rendering setting
+and wait for image paint; failures retain both images and differing pixel values.
+
+```bash
+corepack pnpm install --frozen-lockfile
+corepack pnpm build
+corepack pnpm exec vitest run test/unit/utils/vectorEmfPrecision.test.ts
+PLAYWRIGHT_CHANNEL=chrome corepack pnpm exec playwright test \
+  --config test/browser/playwright.config.ts \
+  test/browser/emf-transform-precision.spec.ts test/browser/vector-emf.spec.ts \
+  test/browser/emf-current-position.spec.ts test/browser/emf-natural-text.spec.ts \
+  test/browser/emf-rect-clips.spec.ts test/browser/emf-picture-crop.spec.ts \
+  test/browser/emf-fraction-digits.spec.ts --workers=1
+```
+
+Use the repository's pinned pnpm for dependency changes. Preserve unrelated
+locked versions and platform metadata; the decoder update changes only its
+specifier, resolution and snapshot. Its license and bundled notices are
+byte-identical to the previous copies; the current source-version attribution is
+updated. The EMF browser matrix has 202 passing checks. Build, typecheck, lint,
+package verification, publint and the unchanged bundle-size limits pass.
+
+The installed decoder restores both wedges in the original native comparison.
+Slide 52 improves from 0.95861028 to 0.95962036 RGB SSIM; all other 58 captured
+pages are byte-identical. The deck remains at 29/59 pages at or above 0.99, with
+mean 0.98577203. Local evidence, dependency hashes and the two nonzero wedge
+determinants are in `docs/agent-tmp/teach-music/emf-precision-refreshed-all/`.
+Unchanged original/rendered PNG pairs reuse verified metrics by content hash;
+only slide 52 needs a new metric calculation.
+
+After a decoder upgrade, a long-running Vite process can still serve its old
+optimized dependency. Verify the actual output before accepting a new capture;
+the installed package version alone is insufficient. Refresh that Vite process
+with `--force` when necessary. This round quarantines only the evaluation
+manifest proven to contain the old zero-transform output and retains all cached
+comparison pairs. The refreshed live result contains both wedges, with zero
+evaluation/oracle errors and cached artifacts for all 59 pages. Original
+presentation, native references and font inputs remain unchanged. New reviewer
+updates are retained and remain separate from automated quality verdicts.
