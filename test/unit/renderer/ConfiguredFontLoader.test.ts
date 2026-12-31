@@ -42,6 +42,25 @@ beforeEach(() => {
 });
 
 describe('ConfiguredFontLoader', () => {
+  it('keeps original Windows line metrics scoped to the selected live face', async () => {
+    installFontMocks();
+    const use = useConfiguredFonts([
+      { family: 'Own Windows Metrics', source: metricFont({ typo: true }) },
+      { family: 'CSS Windows Metrics', source: 'local(Arial)' },
+    ]);
+    await use.ready;
+    const metrics = use.faceMetrics('Own Windows Metrics', false, false)?.windowsLineMetrics;
+    expect(metrics).toEqual({ unitsPerEm: 1000, ascent: 1300, descent: 500 });
+    metrics!.ascent = 1;
+    expect(use.faceMetrics('Own Windows Metrics', false, false)?.windowsLineMetrics?.ascent).toBe(
+      1300,
+    );
+    expect(
+      use.faceMetrics('CSS Windows Metrics', false, false)?.windowsLineMetrics,
+    ).toBeUndefined();
+    use.dispose();
+    expect(use.faceMetrics('Own Windows Metrics', false, false)).toBeUndefined();
+  });
   it('exposes glyph coverage only for live inspected byte faces and selected styles', async () => {
     installFontMocks();
     const config = [

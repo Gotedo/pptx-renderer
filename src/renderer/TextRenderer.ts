@@ -29,6 +29,7 @@ import { cssFontFamilyStack, resolveThemeFontStack } from './fontResolver';
 import { resolveSlideNavigationIndex, slideJumpTitle } from './navigation';
 import { renderMathFormula } from './MathRenderer';
 import { applyFractionFontFallback } from './FractionFontFallback';
+import { alignSingleLineTableText, type ParagraphFontAlignment } from './TableTextLayout';
 
 // ---------------------------------------------------------------------------
 // Style Inheritance Helpers
@@ -170,6 +171,7 @@ function getPlaceholderLstStyle(phNode: SafeXmlNode): SafeXmlNode | undefined {
  */
 interface MergedParagraphStyle {
   align?: string;
+  fontAlignment?: ParagraphFontAlignment;
   rtl?: boolean;
   /** Whether Office East Asian typography and line-breaking rules are enabled. */
   eastAsianLineBreak?: boolean;
@@ -215,6 +217,15 @@ function mergeParagraphProps(target: MergedParagraphStyle, pPr: SafeXmlNode): vo
 
   const algn = pPr.attr('algn');
   if (algn) target.align = algn;
+  const fontAlgn = pPr.attr('fontAlgn');
+  if (
+    fontAlgn === 'auto' ||
+    fontAlgn === 'base' ||
+    fontAlgn === 't' ||
+    fontAlgn === 'ctr' ||
+    fontAlgn === 'b'
+  )
+    target.fontAlignment = fontAlgn;
 
   const rtl = pPr.attr('rtl');
   if (rtl !== undefined) target.rtl = parseOoxmlBool(rtl);
@@ -1349,6 +1360,8 @@ interface RenderTextBodyOptions {
   defaultLineHeight?: string;
   /** Tables own their paragraph strut instead of inheriting the host page font. */
   isTableText?: boolean;
+  /** The owning table runs these after every cell's font/layout work settles. */
+  deferTableTextLayout?: (layout: () => void) => void;
   /** Collapse paragraph spacing outside the first/last visible paragraph. */
   trimOuterParagraphSpacing?: boolean;
   /** Treat absolute line spacing as inter-line spacing for a single-line paragraph. */
@@ -2447,6 +2460,79 @@ export function renderTextBody(
     const paragraphFontsReady = nativeAdvanceTasks.length
       ? Promise.all([ctx.configuredFontsReady, ...nativeAdvanceTasks]).then(() => undefined)
       : ctx.configuredFontsReady;
+
+    if (
+      options?.deferTableTextLayout &&
+      options.isTableText &&
+      (merged.fontAlignment === 't' ||
+        merged.fontAlignment === 'ctr' ||
+        merged.fontAlignment === 'b') &&
+      textBody.paragraphs.length === 1 &&
+      fontScale === 1 &&
+      !normAutofit?.exists() &&
+      !options.isVerticalText &&
+      !textBody.bodyProperties?.attr('vert') &&
+      !merged.rtl &&
+      !merged.lineHeightAbsolute &&
+      (merged.lineHeightPercent === undefined || merged.lineHeightPercent === 1) &&
+      !hasExplicitMetricUnit &&
+      paragraphFonts?.length &&
+      (merged.bulletNone || (!merged.bulletChar && !merged.bulletAutoNum)) &&
+      !ctx.usedEmbeddedFontFamilies?.has(paragraphFonts[0]) &&
+      paragraph.runs.every((run) => {
+        if (
+          run.math ||
+          !run.text ||
+          /[\t\r\n]/u.test(run.text) ||
+          /[^\u0020-\u024f\u2000-\u218f]/u.test(run.text) ||
+          run.properties?.child('sym').exists()
+        )
+          return false;
+        const style = { ...defaultRunStyle };
+        if (options.cellTextBold !== undefined) style.bold = options.cellTextBold;
+        if (options.cellTextItalic !== undefined) style.italic = options.cellTextItalic;
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return (
+          style.fontSize === effectiveFontSize &&
+          !style.baseline &&
+          !!style.bold === !!paragraphRunStyle.bold &&
+          !!style.italic === !!paragraphRunStyle.italic &&
+          JSON.stringify(
+            resolvedTextFontStack(style, run.properties, ctx, options.cellTextFontFamily),
+          ) === JSON.stringify(paragraphFonts)
+        );
+      })
+    ) {
+      options.deferTableTextLayout(() => {
+        if (ctx.signal?.aborted || !ctx.measurementRoot) return;
+        const metrics = ctx.fontFaceMetrics?.(
+          paragraphFonts[0],
+          paragraphRunStyle.bold === true,
+          paragraphRunStyle.italic === true,
+        );
+        if (
+          !metrics?.windowsLineMetrics ||
+          metrics.syntheticBold === true ||
+          !metrics.hasGlyph ||
+          paragraph.runs.some((run) =>
+            [...run.text!].some(
+              (char) => !/\s/u.test(char) && !metrics.hasGlyph!(char.codePointAt(0)!),
+            ),
+          )
+        )
+          return;
+        alignSingleLineTableText({
+          cell: container,
+          paragraph: paraDiv,
+          runs: nativePaintRuns.map((run) => run.element),
+          points: effectiveFontSize,
+          alignment: merged.fontAlignment ?? 'auto',
+          metrics: metrics.windowsLineMetrics,
+          slideRoot: ctx.measurementRoot,
+          slideHeight: ctx.presentation.height,
+        });
+      });
+    }
 
     // Native controls use a font-independent line cell for unscaled, explicitly
     // double/triple-spaced bullet paragraphs. Keep other spacing/fit lanes on

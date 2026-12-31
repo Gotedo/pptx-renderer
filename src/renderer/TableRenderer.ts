@@ -575,6 +575,7 @@ export function renderTable(node: TableNodeData, ctx: RenderContext): HTMLElemen
   const tbody = document.createElement('tbody');
   const borderCells: TableCellBorders[] = [];
   const textTaskOffset = ctx.asyncTasks?.length ?? 0;
+  const textLayouts: (() => void)[] = [];
   let colIdx = 0;
   for (let rowIdx = 0; rowIdx < node.rows.length; rowIdx++) {
     const row = node.rows[rowIdx];
@@ -656,6 +657,14 @@ export function renderTable(node: TableNodeData, ctx: RenderContext): HTMLElemen
           defaultLineHeight: '1.2',
           isTableText: true,
           trimOuterParagraphSpacing: true,
+          ...(!node.rotation &&
+          !node.flipH &&
+          !node.flipV &&
+          !ctx.groupDepth &&
+          cell.rowSpan === 1 &&
+          cell.gridSpan === 1
+            ? { deferTableTextLayout: (layout: () => void) => textLayouts.push(layout) }
+            : {}),
           ...(textProps
             ? {
                 cellTextColor: textProps.color,
@@ -699,6 +708,7 @@ export function renderTable(node: TableNodeData, ctx: RenderContext): HTMLElemen
     await document.fonts?.ready;
     if (ctx.signal?.aborted) return;
     measureConnectedTable(wrapper, ctx, () => {
+      for (const layout of textLayouts) layout();
       const usedSize = (
         element: Element,
         property: 'width' | 'height',

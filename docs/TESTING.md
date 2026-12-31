@@ -1622,8 +1622,10 @@ growth. The default 96 observation-only cases combine Arial, Segoe UI, Avenir
 Light and Trebuchet, 20/24pt, regular/bold text, top/center/bottom cell anchors,
 and one/two soft lines. Cells have a fixed 150px height, asymmetric explicit
 margins and fractional origins. The generator refuses to overwrite an existing
-presentation. Repeat `--font-size` to select a size slice; `--font-align` sets
-the paragraph `fontAlgn` value independently of the cell anchor.
+presentation. Repeat `--font-size`, `--font`, `--anchor` and `--font-align` to
+select a matrix slice. Paragraph `fontAlgn` is independent of the cell anchor.
+`--uniform-paragraph` also styles `defRPr`, soft-break `rPr` and `endParaRPr`,
+which isolates inherited paragraph and break metrics from the visible runs.
 
 Native evidence currently includes the default matrix, a 22pt slice and a 22pt
 `--font-align ctr` slice: 192 cases on 48 direct PowerPoint PNG/PDF pages. The
@@ -1639,11 +1641,40 @@ spacing rule has not been established by this evidence.
 Keep paragraph font alignment separate from cell vertical anchoring. DrawingML's
 [`fontAlgn` values](https://www.datypic.com/sc/ooxml/a-fontAlgn-1.html) affect text
 placement within a line; `tcPr@anchor` positions the text block within a cell.
-The current renderer does not resolve paragraph `fontAlgn`, including the center
-and bottom settings present in the critical Teach-Music tables. Its implementation
-needs native controls covering the applicable inheritance and mixed-run cases.
 Retain each generated source, export/font/browser hashes, per-run native and
 browser baselines, cell bounds and untouched reference images alongside metrics.
+
+The renderer now resolves inherited paragraph `fontAlgn` and applies explicit
+top/center/bottom alignment to uniform, single-line, ordinary table cells with
+verified configured font coverage and Windows line metrics. It waits for every
+cell's font work and measures within the connected table. This adjusts text paint
+without changing inline advances, row height or borders. Default/`auto`/`base`,
+wrapped/multiple lines, mixed sizes/styles, synthetic bold, bullets, point spacing,
+metric overrides, merged cells, groups and transformed tables retain their existing
+layout. Explicit `auto` and `base` reset inherited font alignment.
+
+Additional native matrices use Arial/Lucida Calligraphy, 22/24pt, all five paragraph
+alignment modes and both default and fully styled paragraph/break properties:
+
+```bash
+test/e2e/.venv/bin/python test/e2e/scripts/generate_table_baseline_controls.py OUTPUT_DIRECTORY \
+  --font Arial --font 'Lucida Calligraphy' --anchor ctr \
+  --font-size 22 --font-size 24 \
+  --font-align auto --font-align base --font-align t --font-align ctr --font-align b
+# Repeat into a different directory with --uniform-paragraph.
+```
+
+Together the five matrices contain 352 native observations on 88 PowerPoint PNG/PDF
+pages. The explicit alignment fix improves 28 cases, preserves 324 and declines in
+none, measured with SSIM, foreground IoU and tolerant foreground F1. Font-box
+alignment uses separate raster rounding of the line and Windows ascent/descent;
+PDF point baselines alone did not predict the PNG phase. A broader baseline
+adjustment regressed Segoe UI at 22pt and remains unimplemented. Multi-line native
+controls also distinguish unstyled soft breaks from fully styled paragraphs.
+The browser regression matrix covers source/built output, fractional origins,
+adjacent runs, zoom and opt-outs. The original 59-slide Teach-Music capture gains
+on slides 51 and 55 with the other 57 PNGs byte-identical; slide 55 reaches 0.99142.
+This is bounded table alignment evidence, not a claim of full table parity.
 
 ### Prepared review comparisons
 

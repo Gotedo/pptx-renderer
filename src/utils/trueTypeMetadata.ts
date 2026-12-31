@@ -9,6 +9,8 @@ export interface TrueTypeMetadata {
   italic: boolean;
   /** Declared glyph slant, independent of the font's style-selection flags. */
   italicAngle?: number;
+  windowsAscent: number;
+  windowsDescent: number;
 }
 
 /** Read bounded sfnt metadata without modifying or interpreting glyph programs. */
@@ -84,5 +86,7 @@ export function readTrueTypeMetadata(bytes: Uint8Array): TrueTypeMetadata | unde
     weight: os2.getUint16(4) || 400,
     italic: (flags & 1) !== 0 || (head.getUint16(44) & 2) !== 0,
     italicAngle: angle !== undefined && Math.abs(angle) <= 90 ? angle : undefined,
+    windowsAscent: os2.getUint16(74),
+    windowsDescent: os2.getUint16(76),
   };
 }

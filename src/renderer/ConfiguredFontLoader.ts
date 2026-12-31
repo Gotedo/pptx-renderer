@@ -26,6 +26,8 @@ export type FontLineHeightUnitResolver = (
 export interface FontFaceMetrics {
   /** Unknown when the original font's physical weight cannot be inspected. */
   syntheticBold?: boolean;
+  /** Original Windows ascent/descent, distinct from CSS and typographic line metrics. */
+  windowsLineMetrics?: { unitsPerEm: number; ascent: number; descent: number };
   underline?: FontUnderlineMetrics;
   /** Undefined lookup means coverage cannot be proved from this configured face. */
   hasGlyph?: FontGlyphCoverage;
@@ -59,6 +61,7 @@ interface LoadedFace {
   lineHeightUnit: number | undefined;
   physicalWeight?: number;
   physicalItalic?: boolean;
+  windowsLineMetrics?: FontFaceMetrics['windowsLineMetrics'];
   underline?: FontUnderlineMetrics;
   hasGlyph?: FontGlyphCoverage;
   descriptors?: FontFaceDescriptors;
@@ -138,6 +141,7 @@ function faceMetrics(face: LoadedFace | undefined, bold: boolean): FontFaceMetri
         : face.physicalWeight < 600;
   return {
     syntheticBold,
+    windowsLineMetrics: face.windowsLineMetrics && { ...face.windowsLineMetrics },
     underline: face.underline && { ...face.underline },
     hasGlyph: face.hasGlyph,
   };
@@ -190,6 +194,11 @@ function createLoadedFace(config: FontFaceConfig, nativeAdvances = true): Loaded
     physicalItalic:
       metadata &&
       (metadata.italic || (metadata.italicAngle !== undefined && metadata.italicAngle !== 0)),
+    windowsLineMetrics: metadata && {
+      unitsPerEm: metadata.unitsPerEm,
+      ascent: metadata.windowsAscent,
+      descent: metadata.windowsDescent,
+    },
     underline: bytes && readFontUnderlineMetrics(bytes),
     hasGlyph: nativeAdvances && bytes ? readFontGlyphCoverage(bytes) : undefined,
     descriptors: config.descriptors && { ...config.descriptors },
