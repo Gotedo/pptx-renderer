@@ -5,6 +5,7 @@ import { legacyKerningFont, sfntTables } from '../../fixtures/legacyKerningFont'
 function mocks(failVariant = false) {
   const fonts = { add: vi.fn(), delete: vi.fn() };
   class Face {
+    status = 'unloaded';
     constructor(
       readonly family: string,
       readonly source: Uint8Array | string,
@@ -12,6 +13,7 @@ function mocks(failVariant = false) {
     ) {}
     async load() {
       if (failVariant && this.family.startsWith('__pptxAdvance')) throw Error('failed');
+      this.status = 'loaded';
       return this;
     }
   }
@@ -22,12 +24,46 @@ function mocks(failVariant = false) {
 beforeEach(() => vi.restoreAllMocks());
 
 describe('configured native advance faces', () => {
+  it('owns a separate live native-bold face without changing regular advances or real bold', async () => {
+    const fonts = mocks();
+    const use = useConfiguredFonts([
+      { family: 'Light fixture', source: legacyKerningFont() },
+      { family: 'Real bold', source: legacyKerningFont(), descriptors: { weight: '700' } },
+    ]);
+    await use.ready;
+    const regular = use.advanceFont('Light fixture', 19, true, false)!;
+    const bold = use.advanceFont('Light fixture', 19, true, false, true)!;
+    expect(bold).not.toBe(regular);
+    await bold.ready;
+    expect(bold.nativeSyntheticBold).toBe(true);
+    expect(use.advanceFont('Light fixture', 19, true, false, true)).toBe(bold);
+    expect(regular.nativeSyntheticBold).toBe(false);
+    const real = use.advanceFont('Real bold', 19, true, false, true)!;
+    await real.ready;
+    expect(real.nativeSyntheticBold).toBe(false);
+    const transformed = fonts.add.mock.calls.find(([face]) => face.family === bold.family)![0];
+    expect(new DataView(sfntTables(transformed.source).get('maxp')!.buffer).getUint16(4)).toBe(8);
+    use.dispose();
+    expect(bold.nativeSyntheticBold).toBe(false);
+    expect(fonts.delete).toHaveBeenCalledTimes(5);
+  });
+
+  it('never reports failed native-bold data as ready for paint', async () => {
+    mocks(true);
+    const use = useConfiguredFonts([{ family: 'Light fixture', source: legacyKerningFont() }]);
+    await use.ready;
+    const bold = use.advanceFont('Light fixture', 19, true, false, true)!;
+    await bold.ready;
+    expect(bold.nativeSyntheticBold).toBe(false);
+    expect(use.advanceFont('Light fixture', 19, true, false, true)).toBeUndefined();
+    use.dispose();
+  });
   it.each(['head', 'post'])(
     'keeps additional italic for an intrinsic-italic normal face separate from its regular variant (%s)',
     async (indicator) => {
       const fonts = mocks();
       const source = legacyKerningFont();
-    const tables = sfntTables(source);
+      const tables = sfntTables(source);
       // The owned rectangular font carries the same intrinsic-italic metadata
       // combination as a standalone italic family registered with normal style.
       const input = new DataView(source.buffer);
@@ -45,8 +81,8 @@ describe('configured native advance faces', () => {
           input.setInt32(input.getUint32(at + 8) + 4, -11.25 * 65536);
         }
       }
-    const before = source.slice();
-    const use = useConfiguredFonts([{ family: 'Intrinsic', source }]);
+      const before = source.slice();
+      const use = useConfiguredFonts([{ family: 'Intrinsic', source }]);
       await use.ready;
       const italic = use.advanceFont('Intrinsic', 20, false, true)!;
       expect(italic).toBeDefined();
@@ -60,7 +96,7 @@ describe('configured native advance faces', () => {
       const regular = use.advanceFont('Intrinsic', 19, false, false)!;
       const italic19 = use.advanceFont('Intrinsic', 19, false, true)!;
       expect(regular.family).not.toBe(italic19.family);
-    expect(source).toEqual(before);
+      expect(source).toEqual(before);
       use.dispose();
       expect(fonts.delete).toHaveBeenCalledTimes(4);
     },

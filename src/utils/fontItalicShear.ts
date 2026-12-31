@@ -4,6 +4,17 @@
  * limited to static, horizontal TrueType fonts. Unsupported inputs stay intact.
  * Composite layout: https://learn.microsoft.com/typography/opentype/spec/glyf */
 export function addIntrinsicItalicShear(bytes: Uint8Array): Uint8Array {
+  return wrapFontGlyphs(bytes);
+}
+
+/** Vertical scale and origin of native synthetic-bold paint, separate from its
+ * stroke. Callers retain original paint when the font cannot be transformed. */
+export function addNativeBoldTransform(bytes: Uint8Array, points: number): Uint8Array {
+  if (!Number.isFinite(points) || points < 1 || points > 512) return bytes;
+  return wrapFontGlyphs(bytes, points);
+}
+
+function wrapFontGlyphs(bytes: Uint8Array, boldPoints?: number): Uint8Array {
   const limit = 16 * 1024 * 1024;
   if (bytes.length < 12 || bytes.length > limit) return bytes;
   const input = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -96,6 +107,14 @@ export function addIntrinsicItalicShear(bytes: Uint8Array): Uint8Array {
     (glyphCount + 1) * (format === 1 ? 4 : 2) > locaBytes.length
   )
     return bytes;
+  // Native bold paints a .02*fontPx+.16px stroke with a 50/51 vertical
+  // transform. Its half-stroke origin shift is expressed in font units here.
+  // F2Dot14 stores the nearest representable scale, preserving child programs.
+  const bold = boldPoints !== undefined;
+  const fontPx = bold ? (boldPoints * 4) / 3 : 0;
+  const shift = bold
+    ? Math.round((((fontPx * 0.02 + 0.16) / 2) * (50 / 51) * head.getUint16(18)) / fontPx)
+    : 0;
   const offsets = Array.from({ length: glyphCount + 1 }, (_, i) =>
     format === 1 ? loca.getUint32(i * 4) : loca.getUint16(i * 2) * 2,
   );
@@ -143,19 +162,24 @@ export function addIntrinsicItalicShear(bytes: Uint8Array): Uint8Array {
       if (flags & 256 && (at + 2 > glyph.length || at + 2 + g.getUint16(at) > glyph.length))
         return bytes;
     }
-    const left = Math.floor(box[0] + (box[1] * 87) / 256),
-      right = Math.ceil(box[2] + (box[3] * 87) / 256);
-    if (left < -32768 || right > 32767) return bytes;
+    const left = bold ? box[0] : Math.floor(box[0] + (box[1] * 87) / 256),
+      right = bold ? box[2] : Math.ceil(box[2] + (box[3] * 87) / 256),
+      bottom = bold ? Math.floor((box[1] * 16063) / 16384 + shift) : box[1],
+      top = bold ? Math.ceil((box[3] * 16063) / 16384 + shift) : box[3];
+    if ([left, right, bottom, top, shift].some((n) => n < -32768 || n > 32767)) return bytes;
     const wrapper = new Uint8Array(26),
       w = view(wrapper);
     w.setInt16(0, -1);
-    [left, box[1], right, box[3]].forEach((n, j) => w.setInt16(2 + j * 2, n));
+    [left, bottom, right, top].forEach((n, j) => w.setInt16(2 + j * 2, n));
     // Word XY arguments, a two-by-two transform and original phantom metrics.
     w.setUint16(10, 0x283);
     w.setUint16(12, i + glyphCount);
-    [16384, 0, 5568, 16384].forEach((n, j) => w.setInt16(18 + j * 2, n));
+    w.setInt16(16, shift);
+    (bold ? [16384, 0, 0, 16063] : [16384, 0, 5568, 16384]).forEach((n, j) =>
+      w.setInt16(18 + j * 2, n),
+    );
     wrappers.push(wrapper);
-    bounds.push([left, box[1], right, box[3]]);
+    bounds.push([left, bottom, right, top]);
   }
   // Validate the existing graph before adding one level of composite nesting.
   const state = new Uint8Array(glyphCount),
@@ -231,7 +255,7 @@ export function addIntrinsicItalicShear(bytes: Uint8Array): Uint8Array {
   maxp.setUint16(30, maxDepth + 1);
   head.setUint32(8, 0);
   head.setUint16(16, head.getUint16(16) & ~2);
-  head.setUint16(44, head.getUint16(44) | 2);
+  if (!bold) head.setUint16(44, head.getUint16(44) | 2);
   head.setInt16(50, 1);
   const originalBox = [head.getInt16(36), head.getInt16(38), head.getInt16(40), head.getInt16(42)];
   for (const b of bounds) {
@@ -242,7 +266,7 @@ export function addIntrinsicItalicShear(bytes: Uint8Array): Uint8Array {
   }
   originalBox.forEach((n, i) => head.setInt16(36 + i * 2, n));
   const os2 = view(os2Bytes);
-  os2.setUint16(62, (os2.getUint16(62) | 1) & ~64);
+  if (!bold) os2.setUint16(62, (os2.getUint16(62) | 1) & ~64);
   const post = tables.get('post');
   if (post) {
     if (post.length < 32) return bytes;

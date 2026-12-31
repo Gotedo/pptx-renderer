@@ -30,6 +30,7 @@ import { resolveSlideNavigationIndex, slideJumpTitle } from './navigation';
 import { renderMathFormula } from './MathRenderer';
 import { applyFractionFontFallback, applyMusicalSymbolFontFallback } from './FractionFontFallback';
 import { alignSingleLineTableText, type ParagraphFontAlignment } from './TableTextLayout';
+import { defaultNumberBaselineOffset } from './NumberedTextLayout';
 
 // ---------------------------------------------------------------------------
 // Style Inheritance Helpers
@@ -1106,6 +1107,135 @@ function withConnectedTextMeasurement(
   }
 }
 
+interface NumberedParagraphRow {
+  paragraph: HTMLElement;
+  marker: HTMLElement;
+  runs: { element: HTMLElement; bold: boolean; italic: boolean }[];
+  points: number;
+  family: string;
+  bold: boolean;
+}
+
+/** Uniform default-number paragraphs share a cumulative raster line grid.
+ * Paint only after font/inline work has settled; keep block flow and advances. */
+async function alignDefaultNumberedParagraphs(
+  rows: readonly NumberedParagraphRow[],
+  ctx: RenderContext,
+): Promise<void> {
+  const first = rows[0],
+    root = ctx.measurementRoot;
+  if (!first || !root || ctx.signal?.aborted) return;
+  const metrics = ctx.fontFaceMetrics?.(first.family, first.bold, false);
+  if (!metrics?.windowsLineMetrics || !metrics.hasGlyph) return;
+  const offsets = rows.map((_, index) =>
+    defaultNumberBaselineOffset(first.points, index, metrics.windowsLineMetrics!),
+  );
+  if (offsets.some((offset) => offset === undefined)) return;
+  if (
+    rows.some((row) => {
+      const text =
+        row.marker.textContent + row.runs.map((run) => run.element.textContent ?? '').join('');
+      return [...text].some(
+        (char) => !/[\s\u200b]/u.test(char) && !metrics.hasGlyph!(char.codePointAt(0)!),
+      );
+    })
+  )
+    return;
+
+  const validLayout = (): boolean => {
+    const box = root.getBoundingClientRect(),
+      scale = box.height / ctx.presentation.height;
+    if (
+      !Number.isFinite(scale) ||
+      scale <= 0 ||
+      Math.abs(box.width / ctx.presentation.width - scale) > 1e-4
+    )
+      return false;
+    for (
+      let ancestor: HTMLElement | null = first.paragraph;
+      ancestor;
+      ancestor = ancestor.parentElement
+    ) {
+      const transform = getComputedStyle(ancestor).transform;
+      if (transform && transform !== 'none') {
+        if (typeof DOMMatrixReadOnly === 'undefined') return false;
+        const m = new DOMMatrixReadOnly(transform);
+        if (!m.is2D || m.b || m.c || m.a <= 0 || m.d <= 0) return false;
+      }
+    }
+    return rows.every(
+      (row) =>
+        !hasWrappedTextRuns(row.paragraph, row.runs, ctx) &&
+        Math.abs(row.paragraph.getBoundingClientRect().height / scale - first.points * 1.6) <
+          0.05 &&
+        parseFloat(row.marker.style.fontSize) === first.points,
+    );
+  };
+  let valid = false;
+  withConnectedTextMeasurement(first.paragraph, ctx, () => {
+    valid = validLayout();
+  });
+  if (!valid) return;
+  if (
+    metrics.syntheticBold === true &&
+    (typeof CSS === 'undefined' ||
+      !CSS.supports('font-synthesis-weight', 'none') ||
+      !CSS.supports('-webkit-text-stroke-width', '1px'))
+  )
+    return;
+  const font =
+    metrics.syntheticBold === true
+      ? ctx.fontAdvanceFont?.(first.family, first.points, first.bold, false, true)
+      : undefined;
+  if (metrics.syntheticBold === true) {
+    if (!font) return;
+    await font.ready;
+    if (!font.nativeSyntheticBold || ctx.signal?.aborted) return;
+  }
+  if (ctx.signal?.aborted) return;
+  withConnectedTextMeasurement(first.paragraph, ctx, () => {
+    if (!validLayout()) return;
+    const box = root.getBoundingClientRect(),
+      scale = box.height / ctx.presentation.height;
+    const origin = (first.paragraph.getBoundingClientRect().top - box.top) / scale;
+    let spacing = 0;
+    for (const [index, row] of rows.entries()) {
+      if (font) {
+        for (const element of [row.marker, ...row.runs.map((run) => run.element)]) {
+          element.style.fontFamily = cssFontFamilyStack([font.family, first.family]);
+          element.style.setProperty('font-synthesis-weight', 'none');
+          element.style.setProperty(
+            '-webkit-text-stroke-width',
+            `${((first.points * 4) / 3) * 0.02 + 0.16}px`,
+          );
+          element.style.setProperty('-webkit-text-stroke-color', 'currentColor');
+        }
+      }
+      const run = row.runs.find(
+        (item) => item.element.textContent?.trim() && item.element.textContent !== '\u200b',
+      );
+      if (!run) return;
+      const marker = document.createElement('span');
+      marker.style.cssText =
+        'display:inline-block;width:0;height:0;font-size:0;line-height:0;vertical-align:baseline;margin:0;padding:0;border:0';
+      run.element.append(marker);
+      const current = (marker.getBoundingClientRect().top - box.top) / scale;
+      marker.remove();
+      run.element.normalize();
+      const delta = origin + spacing + offsets[index]! - current;
+      for (const element of [row.marker, ...row.runs.map((item) => item.element)]) {
+        if (element !== row.marker) element.style.position = 'relative';
+        element.style.top = `${(parseFloat(element.style.top) || 0) + delta}px`;
+      }
+      spacing +=
+        (parseFloat(getComputedStyle(row.paragraph).marginBottom) || 0) +
+        (rows[index + 1]
+          ? parseFloat(getComputedStyle(rows[index + 1].paragraph).marginTop) || 0
+          : 0);
+    }
+  });
+}
+
 /** Detect physical lines without letting adjacent inline runs count as wraps. */
 function hasWrappedTextRuns(
   paragraph: HTMLElement,
@@ -1504,6 +1634,8 @@ export function renderTextBody(
   const lastVisibleParagraphIndex = visibleParagraphIndexes[visibleParagraphIndexes.length - 1];
   const singleVisibleParagraph =
     visibleParagraphIndexes.length === 1 ? visibleParagraphIndexes[0] : undefined;
+  const numberRows: NumberedParagraphRow[] = [];
+  const numberTaskOffset = ctx.asyncTasks?.length ?? 0;
 
   for (const [paragraphIndex, paragraph] of textBody.paragraphs.entries()) {
     const paraDiv = document.createElement('div');
@@ -2805,6 +2937,45 @@ export function renderTextBody(
             JSON.stringify(paragraphRunStyle.fontFamilyStack ?? paragraphRunStyle.fontFamily)
         );
       });
+    if (
+      nativeDefaultNumberCell &&
+      paragraphFonts &&
+      !ctx.groupDepth &&
+      !placeholder &&
+      options?.isShapeText &&
+      !paragraphRunStyle.italic &&
+      (!merged.align || merged.align === 'l') &&
+      (paraDiv.firstElementChild as HTMLElement)?.style.position === 'absolute' &&
+      !paraDiv.firstElementChild?.childElementCount &&
+      (!textBody.bodyProperties?.attr('anchor') ||
+        textBody.bodyProperties.attr('anchor') === 't') &&
+      (!merged.fontAlignment ||
+        merged.fontAlignment === 'auto' ||
+        merged.fontAlignment === 'base') &&
+      paragraph.runs.every((run) => {
+        const style = { ...defaultRunStyle };
+        if (run.properties) mergeRunProps(style, run.properties, ctx);
+        return (
+          !!style.bold === !!paragraphRunStyle.bold &&
+          !style.italic &&
+          !style.textNoFill &&
+          !style.textOutlineWidth &&
+          !style.textOutlineColor &&
+          !style.textGradientCss &&
+          !style.textPatternCss &&
+          !style.textPictureFill
+        );
+      })
+    ) {
+      numberRows.push({
+        paragraph: paraDiv,
+        marker: paraDiv.firstElementChild as HTMLElement,
+        runs: nativePaintRuns,
+        points: effectiveFontSize,
+        family: paragraphFonts[0],
+        bold: paragraphRunStyle.bold === true,
+      });
+    }
     if (nativeDefaultNumberCell && paragraphFonts) {
       const task = Promise.resolve(paragraphFontsReady).then(() => {
         if (ctx.signal?.aborted) return;
@@ -3199,5 +3370,21 @@ export function renderTextBody(
         explicitTabAxis,
       );
     }
+  }
+  if (
+    ctx.asyncTasks &&
+    numberRows.length &&
+    numberRows.length === textBody.paragraphs.length &&
+    numberRows.every(
+      (row) =>
+        row.points === numberRows[0].points &&
+        row.family === numberRows[0].family &&
+        row.bold === numberRows[0].bold,
+    )
+  ) {
+    const prior = ctx.asyncTasks.slice(numberTaskOffset);
+    ctx.asyncTasks.push(
+      Promise.allSettled(prior).then(() => alignDefaultNumberedParagraphs(numberRows, ctx)),
+    );
   }
 }

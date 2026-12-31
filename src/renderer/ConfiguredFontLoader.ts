@@ -3,7 +3,7 @@ import { readTrueTypeMetadata } from '../utils/trueTypeMetadata';
 import { readFontUnderlineMetrics, type FontUnderlineMetrics } from '../utils/fontUnderlineMetrics';
 import { roundFontAdvances } from '../utils/fontAdvances';
 import { readFontGlyphCoverage, type FontGlyphCoverage } from '../utils/fontGlyphCoverage';
-import { addIntrinsicItalicShear } from '../utils/fontItalicShear';
+import { addIntrinsicItalicShear, addNativeBoldTransform } from '../utils/fontItalicShear';
 
 /** Host-provided font faces used to reproduce fonts that are not embedded in a PPTX. */
 
@@ -42,6 +42,8 @@ export type FontFaceMetricsResolver = (
 export interface FontAdvanceFace {
   family: string;
   ready: Promise<void>;
+  /** True only while a derived native-bold face is successfully loaded. */
+  readonly nativeSyntheticBold?: boolean;
 }
 
 export type FontAdvanceResolver = (
@@ -49,6 +51,7 @@ export type FontAdvanceResolver = (
   points: number,
   bold: boolean,
   italic: boolean,
+  nativeBold?: boolean,
 ) => FontAdvanceFace | undefined;
 
 interface LoadedFace {
@@ -265,12 +268,13 @@ export function useConfiguredFonts(
       disposed ? undefined : findFace(loaded.faces, family, bold, italic)?.lineHeightUnit,
     faceMetrics: (family, bold, italic) =>
       disposed ? undefined : faceMetrics(findFace(loaded.faces, family, bold, italic), bold),
-    advanceFont: (family, points, bold, italic) => {
+    advanceFont: (family, points, bold, italic, nativeBold = false) => {
       if (disposed || !Number.isFinite(points) || points < 1 || points > 512) return;
       const face = findFace(loaded.faces, family, bold, italic);
       if (!face?.advanceBytes || !face.advanceVariants) return;
       const additionalItalic = italic && !face.italic && face.physicalItalic === true;
-      const key = `${points}:${additionalItalic ? 'italic' : 'normal'}`;
+      const additionalBold = nativeBold && faceMetrics(face, bold)?.syntheticBold === true;
+      const key = `${points}:${additionalItalic ? 'italic' : 'normal'}:${additionalBold ? 'nativeBold' : 'normal'}`;
       const cached = face.advanceVariants.get(key);
       if (cached !== undefined) return cached?.face.registered ? cached.use : undefined;
       // Live handles retain their variants: do not evict faces still referenced by DOM.
@@ -281,8 +285,11 @@ export function useConfiguredFonts(
       )
         return;
       let prepared = roundFontAdvances(face.advanceBytes, points);
-      const slanted = additionalItalic ? addIntrinsicItalicShear(prepared) : prepared;
-      const transformed = slanted !== prepared;
+      const boldFont = additionalBold ? addNativeBoldTransform(prepared, points) : prepared;
+      const transformedBold = boldFont !== prepared;
+      // Native additional italic shears the already transformed bold glyph.
+      const slanted = additionalItalic ? addIntrinsicItalicShear(boldFont) : boldFont;
+      const transformed = slanted !== boldFont;
       prepared = slanted;
       if (prepared === face.advanceBytes) {
         face.advanceVariants.set(key, null);
@@ -302,7 +309,18 @@ export function useConfiguredFonts(
         face.advanceVariants.set(key, null);
         return;
       }
-      const use = { family: alias, ready: variant.ready };
+      const use = {
+        family: alias,
+        ready: variant.ready,
+        get nativeSyntheticBold() {
+          return (
+            additionalBold &&
+            transformedBold &&
+            variant.registered &&
+            variant.fontFace.status === 'loaded'
+          );
+        },
+      };
       face.advanceVariants.set(key, { face: variant, use });
       loaded.advanceCount++;
       loaded.advanceBytes += prepared.length;

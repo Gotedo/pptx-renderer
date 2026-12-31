@@ -1733,6 +1733,47 @@ when testing a renderer change. The original Teach-Music references were repeate
 through PowerPoint and all 59 PNGs matched byte for byte; the baseline differences
 are reproducible. These controls do not imply an accepted global bold-paint fix.
 
+### Default numbered-paragraph raster placement
+
+Uniform, single-line, left-aligned hanging numbered paragraphs in top-anchored shapes now use
+a cumulative line grid rounded in slide pixels, with paragraph margins added
+outside the rounding. Use the original Windows ascent/descent ratio without the
+default body-text ascent cap. Whole-point PDF baseline rounding regressed native
+PNG controls and must not replace this raster rule.
+
+When the configured face proves that requested bold is synthetic, a separate
+derived face retains horizontal advances and original glyph programs while applying
+the native vertical paint transform and origin shift. The renderer adds the native
+stroke with browser weight synthesis disabled. It waits for successful registration
+before selecting that face. Regular and real-bold faces retain their existing paint.
+This is bounded to uniform Latin numbered bodies with verified glyph coverage.
+Character bullets, wrapped/soft lines, mixed styles, explicit line spacing, metric
+overrides, shrinking text, groups, placeholders, rotated/reflected/vertical text, tables,
+other anchors and authored outlines retain their existing paths. Browsers without
+the required synthesis/stroke properties also retain the original bold path.
+
+Re-export `generate_default_number_controls.py` and
+`generate_marker_font_controls.py` with PowerPoint, preserving original source,
+font, native PNG/PDF and browser hashes. Against a fresh capture of the previous
+accepted Git revision, the two matrices have 34 SSIM/foreground-IoU/tolerant-F1
+gains, 30 unchanged cases and zero declines across 64 observations. All 24
+character-bullet controls remain unchanged. The 24 explicit-spacing paint controls
+above remain a separate diagnostic matrix.
+
+Run `NumberedTextLayout.test.ts`, `TextRenderer.defaultNumberCell.test.ts`,
+`fontItalicShear.test.ts`, `ConfiguredFontLoader.advances.test.ts` and
+`default-number-baselines.spec.ts`, retaining adjacent font-advance, marker,
+intrinsic-italic and table-alignment browser checks. The new browser matrix covers
+source/built entries, fractional origins, zoom, detached readiness, both default
+autofit modes, adjacent runs, links, unchanged advances and relevant opt-outs.
+
+The 59-slide Teach-Music comparison improves slide 4 from 0.94791 to 0.98397,
+slide 5 from 0.97370 to 0.97945 and slide 39 from 0.96610 to 0.96877. Another
+55 PNGs are byte-identical. Slide 41 has a repeatable 26-pixel raster variation
+confined to its return arrow, below 0.000001 SSIM; a repeat capture matches its
+previous image exactly. The mean is approximately 0.97792, with 18/59 slides
+at or above 0.99. The requested all-slide threshold remains unmet.
+
 ### Prepared review comparisons
 
 The E2E API prepares representative presentation cases in the background while it

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { addIntrinsicItalicShear } from '../../../src/utils/fontItalicShear';
+import {
+  addIntrinsicItalicShear,
+  addNativeBoldTransform,
+} from '../../../src/utils/fontItalicShear';
 import { legacyKerningFont, sfntTables } from '../../fixtures/legacyKerningFont';
 
 function entry(bytes: Uint8Array, tag: string): number {
@@ -33,6 +36,41 @@ function compositeFont(cycle = false): Uint8Array {
 }
 
 describe('intrinsic italic shear', () => {
+  it('preserves glyph programs and advances through the native bold vertical transform', () => {
+    const source = legacyKerningFont('valid'),
+      before = source.slice();
+    const result = addNativeBoldTransform(source, 18),
+      original = glyphs(source),
+      transformed = glyphs(result);
+    expect(result).not.toBe(source);
+    expect(source).toEqual(before);
+    expect(transformed).toHaveLength(original.length * 2);
+    for (let i = 0; i < original.length; i++) {
+      expect(transformed[i + original.length]).toEqual(original[i]);
+      if (!original[i].length) continue;
+      const v = new DataView(transformed[i].buffer);
+      expect(v.getInt16(16)).toBe(13);
+      expect([18, 20, 22, 24].map((at) => v.getInt16(at))).toEqual([16384, 0, 0, 16063]);
+    }
+    const a = sfntTables(source),
+      b = sfntTables(result);
+    for (const tag of ['cmap', 'kern', 'GPOS', 'GSUB', 'name', 'OS/2'])
+      expect(b.get(tag), tag).toEqual(a.get(tag));
+    for (const tag of ['head', 'hhea']) {
+      const old = new DataView(a.get(tag)!.buffer),
+        next = new DataView(b.get(tag)!.buffer);
+      expect(next.getUint16(tag === 'head' ? 44 : 4)).toBe(old.getUint16(tag === 'head' ? 44 : 4));
+    }
+    expect(new DataView(b.get('hmtx')!.buffer).getUint16(4)).toBe(600);
+  });
+
+  it.each([0, -1, NaN, Infinity, 513])(
+    'retains the original bold font for invalid size %s',
+    (points) => {
+      const src = legacyKerningFont();
+      expect(addNativeBoldTransform(src, points)).toBe(src);
+    },
+  );
   it('applies the native 87/256 shear through metric-owning composites while retaining original glyph programs', () => {
     const source = legacyKerningFont('valid'),
       copy = source.slice(),
