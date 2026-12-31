@@ -7,6 +7,8 @@ export interface TrueTypeMetadata {
   families: string[];
   weight: number;
   italic: boolean;
+  /** Declared glyph slant, independent of the font's style-selection flags. */
+  italicAngle?: number;
 }
 
 /** Read bounded sfnt metadata without modifying or interpreting glyph programs. */
@@ -71,6 +73,8 @@ export function readTrueTypeMetadata(bytes: Uint8Array): TrueTypeMetadata | unde
       }
     }
   }
+  const post = tables.get('post');
+  const angle = post && post.byteLength >= 8 ? post.getInt32(4) / 65536 : undefined;
   return {
     unitsPerEm,
     ascent: useTypographic ? os2.getInt16(68) : hhea.getInt16(4),
@@ -79,5 +83,6 @@ export function readTrueTypeMetadata(bytes: Uint8Array): TrueTypeMetadata | unde
     families,
     weight: os2.getUint16(4) || 400,
     italic: (flags & 1) !== 0 || (head.getUint16(44) & 2) !== 0,
+    italicAngle: angle !== undefined && Math.abs(angle) <= 90 ? angle : undefined,
   };
 }

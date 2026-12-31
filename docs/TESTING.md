@@ -1570,6 +1570,50 @@ checks in the verification set. The representative Teach-Music comparison improv
 slides 2, 4, 5 and 39, leaves 54 slide images byte-identical, and changes slide 41
 by less than 0.000001 SSIM. The deck still requires further fidelity work.
 
+### Additional italic for intrinsic-italic faces
+
+A standalone slanted face registered with normal style can require another italic
+transform when a run requests `i="1"`. Native PowerPoint Mac controls apply an
+87/256 shear; Chrome can treat the supplied outlines as already italic and leave
+them unchanged. Inspect the native PDF text matrix and the actual font program
+before attributing this mismatch to font substitution. A nonzero `post` italic
+angle can identify the intrinsic slant even when `head` and `OS/2` style flags say
+normal. Those style-selection flags retain their existing metadata meaning.
+
+Configured byte fonts now derive a separate italic variant for that combination.
+Composite wrappers preserve the original glyph instructions and horizontal
+metrics, and retain the original shaping glyph IDs. Nested components reference
+untransformed copies so the shear occurs once. Explicitly registered italic faces,
+normal-style runs and fonts without proved intrinsic slant keep their existing
+path. Static horizontal TrueType outlines are supported; variable, vertical,
+color/bitmap, unsupported or malformed fonts retain the original font data.
+Derived faces share the existing registration limits, readiness and disposal
+ownership. No licensed font binaries belong in the repository.
+
+Generate fresh controls with
+`test/e2e/scripts/generate_italic_synthesis_controls.py OUTPUT_DIRECTORY` using the
+E2E virtual environment. The observation-only matrix has 48 cases spanning Lucida
+Calligraphy, Arial and Trebuchet, three sizes, regular/bold/italic styles, wrapping
+and its opt-out, groups, tables, autofit, paragraph spacing, adjacent runs, soft
+breaks and underlines. Direct PowerPoint PNG/PDF comparison gives 18 SSIM gains,
+zero declines and 30 unchanged cases, with unchanged browser text-layout bounds.
+The representative Teach-Music comparison improves slide 51 from approximately
+0.9473 to 0.9630. It is not yet at the requested 0.99 threshold.
+
+Run `fontItalicShear.test.ts`, `trueTypeMetadata.test.ts`,
+`ConfiguredFontLoader.advances.test.ts` and `intrinsic-italic.spec.ts`, together with
+the existing font-advance, kerning, fallback and marker-font checks. Owned synthetic
+fonts verify normal/italic opt-outs, both metadata indicators, unchanged advances
+and line breaks, groups, all three autofit modes, and source/built entry points.
+Retain source font hashes and independent decomposition/bytecode checks with the
+native evidence; a screenshot score alone cannot establish glyph-program parity.
+
+The legacy kerning browser fixture checks its unkerned `AA` width separately from
+the `AV` adjustment. Its old width expectations predated native eighth-point
+advances: the same 38.34375px/31.9375px widths reproduced with the previous font
+loader. Retain the native advance expectation and the independent -200-unit pair
+check rather than widening the tolerance to accommodate the old expectations.
+
 ### Prepared review comparisons
 
 The E2E API prepares representative presentation cases in the background while it

@@ -3,6 +3,15 @@ import { readTrueTypeMetadata } from '../../../src/utils/trueTypeMetadata';
 import { metricFont } from '../helpers/metricFont';
 
 describe('TrueType native text metrics', () => {
+  it('reads a post-table italic angle independently of normal style flags', () => {
+    const font = metricFont({ underline: { position: -100, thickness: 50 } }),
+      v = new DataView(font.buffer);
+    for (let at = 12; at < 12 + v.getUint16(4) * 16; at += 16) {
+      if (String.fromCharCode(...font.subarray(at, at + 4)) === 'post')
+        v.setInt32(v.getUint32(at + 8) + 4, -11.25 * 65536);
+    }
+    expect(readTrueTypeMetadata(font)).toMatchObject({ italic: false, italicAngle: -11.25 });
+  });
   it('reads typographic metrics when USE_TYPO_METRICS is set', () => {
     expect(readTrueTypeMetadata(metricFont({ typo: true }))).toMatchObject({
       unitsPerEm: 1000,

@@ -6,7 +6,7 @@ for (const grouped of [false, true])
       page,
     }) => {
       await page.goto('/test/browser/blank.html');
-      const width = await page.evaluate(
+      const widths = await page.evaluate(
         async ({ grouped, kern }) => {
           const { legacyKerningFont } = await import('/test/fixtures/legacyKerningFont.ts');
           const { parseXml } = await import('/src/parser/XmlParser.ts');
@@ -33,12 +33,17 @@ for (const grouped of [false, true])
           document.body.append(h.element);
           await h.ready;
           const span = [...h.element.querySelectorAll('span')].find((e) => e.textContent === 'AV')!;
-          const width = span.getBoundingClientRect().width;
+          const pairWidth = span.getBoundingClientRect().width;
+          span.textContent = 'AA';
+          const unkernedWidth = span.getBoundingClientRect().width;
           h.dispose();
           h.element.remove();
-          return width;
+          return { pairWidth, unkernedWidth };
         },
         { grouped, kern },
       );
-      expect(width).toBeCloseTo(32 * (kern ? 1 : 1.2), 1);
+      // At 24pt the native eighth-point advance maps 600 font units to 599.
+      // Verify that base advance separately from the fixture's -200 AV pair.
+      expect(widths.unkernedWidth).toBeCloseTo((32 * 2 * 599) / 1000, 1);
+      expect(widths.pairWidth).toBeCloseTo(widths.unkernedWidth - (kern ? 6.4 : 0), 1);
     });

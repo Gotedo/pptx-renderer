@@ -22,6 +22,62 @@ function mocks(failVariant = false) {
 beforeEach(() => vi.restoreAllMocks());
 
 describe('configured native advance faces', () => {
+  it.each(['head', 'post'])(
+    'keeps additional italic for an intrinsic-italic normal face separate from its regular variant (%s)',
+    async (indicator) => {
+      const fonts = mocks();
+      const source = legacyKerningFont();
+    const tables = sfntTables(source);
+      // The owned rectangular font carries the same intrinsic-italic metadata
+      // combination as a standalone italic family registered with normal style.
+      const input = new DataView(source.buffer);
+      for (let at = 12; at < 12 + input.getUint16(4) * 16; at += 16) {
+        if (
+          indicator === 'head' &&
+          String.fromCharCode(...source.subarray(at, at + 4)) === 'head'
+        ) {
+          input.setUint16(input.getUint32(at + 8) + 44, 2);
+        }
+        if (
+          indicator === 'post' &&
+          String.fromCharCode(...source.subarray(at, at + 4)) === 'post'
+        ) {
+          input.setInt32(input.getUint32(at + 8) + 4, -11.25 * 65536);
+        }
+      }
+    const before = source.slice();
+    const use = useConfiguredFonts([{ family: 'Intrinsic', source }]);
+      await use.ready;
+      const italic = use.advanceFont('Intrinsic', 20, false, true)!;
+      expect(italic).toBeDefined();
+      await italic.ready;
+      expect(use.advanceFont('Intrinsic', 20, false, false)).toBeUndefined();
+      expect(use.advanceFont('Intrinsic', 20, false, true)).toBe(italic);
+      const derived = sfntTables(fonts.add.mock.calls[1][0].source);
+      expect(new DataView(derived.get('maxp')!.buffer).getUint16(4)).toBe(8);
+      expect(derived.get('cmap')).toEqual(tables.get('cmap'));
+      expect(fonts.add.mock.calls[1][0].descriptors.style).toBe('italic');
+      const regular = use.advanceFont('Intrinsic', 19, false, false)!;
+      const italic19 = use.advanceFont('Intrinsic', 19, false, true)!;
+      expect(regular.family).not.toBe(italic19.family);
+    expect(source).toEqual(before);
+      use.dispose();
+      expect(fonts.delete).toHaveBeenCalledTimes(4);
+    },
+  );
+  it('preserves explicitly registered italic faces and regular faces without intrinsic italic metadata', async () => {
+    const fonts = mocks(),
+      source = legacyKerningFont();
+    const use = useConfiguredFonts([
+      { family: 'Actual italic', source, descriptors: { style: 'italic' } },
+      { family: 'Regular only', source },
+    ]);
+    await use.ready;
+    expect(use.advanceFont('Actual italic', 20, false, true)).toBeUndefined();
+    expect(use.advanceFont('Regular only', 20, false, true)).toBeUndefined();
+    expect(fonts.add).toHaveBeenCalledTimes(2);
+    use.dispose();
+  });
   it('retains kerning and owns one reusable variant for the selected face and size', async () => {
     const fonts = mocks();
     const source = legacyKerningFont(),

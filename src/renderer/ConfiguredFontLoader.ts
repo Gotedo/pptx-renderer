@@ -3,6 +3,7 @@ import { readTrueTypeMetadata } from '../utils/trueTypeMetadata';
 import { readFontUnderlineMetrics, type FontUnderlineMetrics } from '../utils/fontUnderlineMetrics';
 import { roundFontAdvances } from '../utils/fontAdvances';
 import { readFontGlyphCoverage, type FontGlyphCoverage } from '../utils/fontGlyphCoverage';
+import { addIntrinsicItalicShear } from '../utils/fontItalicShear';
 
 /** Host-provided font faces used to reproduce fonts that are not embedded in a PPTX. */
 
@@ -57,11 +58,12 @@ interface LoadedFace {
   italic: boolean;
   lineHeightUnit: number | undefined;
   physicalWeight?: number;
+  physicalItalic?: boolean;
   underline?: FontUnderlineMetrics;
   hasGlyph?: FontGlyphCoverage;
   descriptors?: FontFaceDescriptors;
   advanceBytes?: Uint8Array;
-  advanceVariants?: Map<number, { face: LoadedFace; use: FontAdvanceFace } | null>;
+  advanceVariants?: Map<string, { face: LoadedFace; use: FontAdvanceFace } | null>;
 }
 
 interface LoadedConfig {
@@ -175,6 +177,7 @@ function createLoadedFace(config: FontFaceConfig, nativeAdvances = true): Loaded
       : config.source instanceof Uint8Array
         ? config.source
         : new Uint8Array(config.source);
+  const metadata = bytes && readTrueTypeMetadata(bytes);
   const loaded: LoadedFace = {
     fontFace,
     registered: true,
@@ -183,7 +186,10 @@ function createLoadedFace(config: FontFaceConfig, nativeAdvances = true): Loaded
     weight: weightRange(config.descriptors?.weight),
     italic: /^(?:italic|oblique)/.test(config.descriptors?.style ?? ''),
     lineHeightUnit: explicitLineHeightUnit(fontFace),
-    physicalWeight: bytes && readTrueTypeMetadata(bytes)?.weight,
+    physicalWeight: metadata?.weight,
+    physicalItalic:
+      metadata &&
+      (metadata.italic || (metadata.italicAngle !== undefined && metadata.italicAngle !== 0)),
     underline: bytes && readFontUnderlineMetrics(bytes),
     hasGlyph: nativeAdvances && bytes ? readFontGlyphCoverage(bytes) : undefined,
     descriptors: config.descriptors && { ...config.descriptors },
@@ -254,7 +260,9 @@ export function useConfiguredFonts(
       if (disposed || !Number.isFinite(points) || points < 1 || points > 512) return;
       const face = findFace(loaded.faces, family, bold, italic);
       if (!face?.advanceBytes || !face.advanceVariants) return;
-      const cached = face.advanceVariants.get(points);
+      const additionalItalic = italic && !face.italic && face.physicalItalic === true;
+      const key = `${points}:${additionalItalic ? 'italic' : 'normal'}`;
+      const cached = face.advanceVariants.get(key);
       if (cached !== undefined) return cached?.face.registered ? cached.use : undefined;
       // Live handles retain their variants: do not evict faces still referenced by DOM.
       if (
@@ -263,26 +271,30 @@ export function useConfiguredFonts(
         loaded.advanceBytes + face.advanceBytes.length > 64 * 1024 * 1024
       )
         return;
-      const prepared = roundFontAdvances(face.advanceBytes, points);
+      let prepared = roundFontAdvances(face.advanceBytes, points);
+      const slanted = additionalItalic ? addIntrinsicItalicShear(prepared) : prepared;
+      const transformed = slanted !== prepared;
+      prepared = slanted;
       if (prepared === face.advanceBytes) {
-        face.advanceVariants.set(points, null);
+        face.advanceVariants.set(key, null);
         return;
       }
+      if (loaded.advanceBytes + prepared.length > 64 * 1024 * 1024) return;
       const alias = `__pptxAdvance${++advanceFamilyId}`;
       const variant = createLoadedFace(
         {
           family: alias,
           source: new Uint8Array(prepared),
-          descriptors: face.descriptors,
+          descriptors: transformed ? { ...face.descriptors, style: 'italic' } : face.descriptors,
         },
         false,
       );
       if (!variant) {
-        face.advanceVariants.set(points, null);
+        face.advanceVariants.set(key, null);
         return;
       }
       const use = { family: alias, ready: variant.ready };
-      face.advanceVariants.set(points, { face: variant, use });
+      face.advanceVariants.set(key, { face: variant, use });
       loaded.advanceCount++;
       loaded.advanceBytes += prepared.length;
       return use;
