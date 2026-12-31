@@ -1983,3 +1983,30 @@ A long-running Vite server can also retain a transformed `dist/` module after a
 build, because that directory is ignored by its watcher. The anchor browser test
 versions its built-entry URL to verify the current artifact. Compare the served
 module with the actual build when source and built behavior unexpectedly differ.
+
+### Mixed symbol and Latin line cells
+
+`generate_symbol_line_controls.py OUTPUT_DIRECTORY` generates 144 native cases
+on 36 slides: Arial, Calibri, Trebuchet MS and Segoe UI, 20/30pt, top/center/bottom
+anchors, a Wingdings symbol before/after Latin text, and single/first/last
+paragraph placement. Each paragraph specifies 110% spacing and `noAutofit`.
+The owned test text is `HIgp` plus an arrow; no font binaries belong in Git.
+The matrix is observation-only and does not increase capability rank.
+
+Use direct PowerPoint PNG exports at 1280x720 as the reference, retain source,
+font-profile and native-image hashes, and compare per-case SSIM, foreground IoU
+and tolerant foreground F1. Native PDF text coordinates and embedded glyph
+outlines provide separate diagnostics; PDF point baselines do not replace PNG
+raster evidence. The generated package parts and case metadata are reproducible.
+
+The first strut-ownership probe improved Teach-Music slide 12 from 0.95233 to
+0.95679, but regressed 24 of these controls. A symbol line-cell probe with the
+existing trailing-edge rule improved the source slide to 0.95653 but still
+regressed 18 centered controls. These probes are rejected and have no production
+code changes. Keep single and multiple paragraphs, all anchors, symbol order,
+Latin glyph advances and hyperlink underlines together when deriving a fix.
+
+The native PDF's Wingdings arrow has the same decomposed outline and horizontal
+advance as the configured face. Replacing that font does not explain this
+mismatch. The accepted deck remains at 20/59 slides at or above 0.99 SSIM; mixed
+symbol line-cell and anchor behavior still need a verified correction.
