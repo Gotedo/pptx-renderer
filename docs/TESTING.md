@@ -1450,6 +1450,39 @@ through grouped, cropped, and lazy pictures. Native observations currently impro
 61 of 63 control crops without SSIM or foreground-overlap declines; this is bounded
 evidence, not a claim of universal EMF text parity.
 
+### Literal fraction-slash digits in Mac EMF pictures
+
+`generate_emf_current_position_controls.py OUTPUT_DIRECTORY --fractions` creates
+32 observation-only cases on four slides, covering Arial, Aptos Narrow, Calibri
+and Cambria Math, two sizes, regular/bold and explicit/natural advances. Each case
+compares authored `1⁄16 1⁄32` with ASCII `1/16` and precomposed `½ ⅛`. Export fresh
+PNG/PDF references directly with PowerPoint and retain source, font and export
+hashes. Native PDF glyph outlines and advances match the fonts' ordinary digits
+in all 36 fraction text paint runs, including synthetic-bold fill/stroke pairs.
+
+Browser shaping automatically selects numerator and denominator glyphs around
+U+2044. Disabling `frac` alone does not prevent that substitution. Mac EMF Unicode
+text now suppresses `frac`, `numr` and `dnom` for literal ASCII-digit fraction-slash
+sequences, after exact association with the decoded text. Source characters,
+positions, kerning and ordinary ligatures are retained. Explicit decoder feature
+settings and unrecognized/glyph-index associations keep their existing behavior;
+Office/GDI modes remain separate. This applies even when font metadata is absent,
+without introducing another font substitution.
+
+Run `emfNaturalText.test.ts`, `vectorEmfRenderer.test.ts` and
+`emf-fraction-digits.spec.ts`, together with the existing EMF text, current-position,
+clip, crop and vector browser checks. Owned rectangular font glyphs exercise real
+`numr`/`dnom` substitutions through source/built output, groups, cropping and
+explicit advances. ASCII slashes and precomposed symbols retain their existing
+paint. The native matrix has 28 SSIM/foreground-IoU/tolerant-F1 gains, four
+unchanged cases and no declines. All 63 prior kerning/ligature/script controls
+remain byte-identical, using their original matched font profile.
+
+In Teach-Music, slide 56 improves from 0.94882 to 0.95494 and slide 57 from
+0.95587 to 0.95728; the other 57 PNGs are byte-identical. The corrected fraction
+crop on slide 56 improves from 0.42193 to 0.97278. The deck still has 18/59 slides
+at or above 0.99 and requires further fidelity work.
+
 ### Basic axis-line paint origins
 
 `generate_axis_line_controls.py output-directory` creates 80 observation-only

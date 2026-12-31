@@ -27,6 +27,46 @@ function change(source: Uint8Array, type: number, offset: number, value: number)
   return result;
 }
 describe('native Mac EMF natural SVG text', () => {
+  it.each([{ fonts: [] }, { fonts: faces }])(
+    'keeps authored fraction digits full-size: %j',
+    ({ fonts }) => {
+      const svg = tree('1⁄16 beat');
+      normalizePowerPointMacSvgText(svg, vectorEmf({ text: '1⁄16 beat' }), fonts);
+      expect(svg.children[0].attrs).toMatchObject({
+        style: "font-feature-settings:'frac' 0,'numr' 0,'dnom' 0",
+      });
+      expect(svg.children[0].text).toBe('1⁄16 beat');
+    },
+  );
+
+  it('preserves explicit positions and unrelated paint while suppressing implicit fraction shaping', () => {
+    const svg = tree('1⁄32');
+    Object.assign(svg.children[0].attrs, { style: 'opacity:.5;fill:red' });
+    normalizePowerPointMacSvgText(svg, vectorEmf({ text: '1⁄32', dx: [20, 20, 20, 20] }), faces);
+    expect(svg.children[0].attrs.x).toBe('100 123');
+    expect(svg.children[0].attrs).toMatchObject({
+      style: "opacity:.5;fill:red;font-feature-settings:'frac' 0,'numr' 0,'dnom' 0",
+    });
+  });
+
+  it.each(['½ ⅛', '1/16', '12 16', '1⁄', '⁄16'])('retains other numeric text: %s', (text) => {
+    const svg = tree(text);
+    normalizePowerPointMacSvgText(svg, vectorEmf({ text }), []);
+    expect(svg.children[0].attrs).not.toHaveProperty('style');
+  });
+
+  it('preserves explicit decoder font-feature settings', () => {
+    for (const explicit of [
+      { style: "font-feature-settings:'liga' 0" },
+      { 'font-feature-settings': "'liga' 0" },
+    ]) {
+      const svg = tree('1⁄16');
+      Object.assign(svg.children[0].attrs, explicit);
+      const before = structuredClone(svg);
+      normalizePowerPointMacSvgText(svg, vectorEmf({ text: '1⁄16' }), []);
+      expect(svg).toEqual(before);
+    }
+  });
   it('uses one origin so the supplied font determines fractional advances and shaping', () => {
     const svg = tree();
     normalizePowerPointMacSvgText(svg, vectorEmf(), faces);

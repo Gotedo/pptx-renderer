@@ -91,6 +91,7 @@ def main():
     parser.add_argument('--font-spacing', action='store_true', help='Observe explicit versus natural advances across five fonts, two sizes, and weights')
     parser.add_argument('--shaping', action='store_true', help='Observe Latin kerning and ligature candidates across the font-spacing matrix')
     parser.add_argument('--script-controls', action='store_true', help='Observe alignment, scripts, rotation, vertical advances and glyph-index calls')
+    parser.add_argument('--fractions', action='store_true', help='Observe literal fraction-slash digits, ASCII slashes and precomposed fractions')
     args = parser.parse_args()
     out = args.output
     out.mkdir(parents=True, exist_ok=True)
@@ -112,6 +113,13 @@ def main():
     if args.shaping:
         for case in cases:
             case['samples'] = ['AV To Wa YA', 'fi fl ffi office']
+    if args.fractions:
+        cases = [dict(alignment=0, updateCp=0, advances=advances, options=0, position='move',
+                      fontFamily=family, fontSize=size, weight=weight,
+                      samples=['1\u204416 1\u204432', '1/16 ½ ⅛'])
+                 for family, size, weight, advances in product(
+                     ['Arial', 'Aptos Narrow', 'Calibri', 'Cambria Math'],
+                     [20, 36], [400, 700], [False, True])]
     if args.script_controls:
         from fontTools.ttLib import TTFont
         font_file = TTFont('test/e2e/testdata/font-profiles/teach-music/arial.ttf')
@@ -140,7 +148,7 @@ def main():
                                   samples=samples, escapement=escapement, variant=name))
     for index, case in enumerate(cases):
         case['name'] = (f"{case['variant']} dx{int(case['advances'])}" if args.script_controls else
-                       f"{case['fontFamily']} {case['fontSize']} w{case['weight']} dx{int(case['advances'])}" if args.font_spacing or args.shaping else
+                       f"{case['fontFamily']} {case['fontSize']} w{case['weight']} dx{int(case['advances'])}" if args.font_spacing or args.shaping or args.fractions else
                         f"align{case['alignment']} cp{case['updateCp']} dx{int(case['advances'])} opts{case['options']} {case['position']}")
         case['slide'] = index // 8 + 1
         case['positionPx'] = [20 + index % 2 * 640, 15 + index % 8 // 2 * 175]

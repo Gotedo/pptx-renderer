@@ -23,7 +23,6 @@ export function normalizePowerPointMacSvgText(
   input: Uint8Array,
   faces: readonly EmfFontMetrics[],
 ): void {
-  if (!faces.length) return;
   const calls = readEmfNaturalText(input);
   if (!calls?.length) return;
   const nodes: SvgNode[] = [];
@@ -39,10 +38,22 @@ export function normalizePowerPointMacSvgText(
     width = view.getInt32(16, true) - view.getInt32(8, true) + 1;
   const scale = viewport.length === 4 && width > 0 ? viewport[2] / width : NaN;
   calls.forEach((call, i) => {
-    if (!call.eligible || !call.font) return;
+    // Mac ExtTextOutW paints literal fraction-slash digits at their authored
+    // size. HarfBuzz implicitly enables numr/dnom around U+2044 even with frac
+    // disabled; suppress all three without changing text, positions or kerning.
     const node = nodes[i],
-      attrs = node.attrs,
-      font = call.font;
+      attrs = node.attrs;
+    if (/[0-9]+\u2044[0-9]+/u.test(call.text)) {
+      const style = String(attrs.style ?? '');
+      if (
+        attrs['font-feature-settings'] === undefined &&
+        !/(?:^|;)\s*font-feature-settings\s*:/iu.test(style)
+      ) {
+        attrs.style = `${style ? style + ';' : ''}font-feature-settings:'frac' 0,'numr' 0,'dnom' 0`;
+      }
+    }
+    if (!call.eligible || !call.font) return;
+    const font = call.font;
     const families = (face: EmfFontMetrics) => [face.family, ...face.metadata.families].map(key);
     const face = faces.find(
       (face) =>
