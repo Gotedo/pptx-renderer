@@ -7,21 +7,29 @@ export interface NativeFontReference {
   units: number;
   points: number;
 }
-export interface ParagraphGrid {
-  height: number;
-  offset: number;
+export interface NativeHorizontalFrame {
+  left: number;
+  width: number;
+}
+export type ParagraphGrid = {
   first: HTMLElement;
   paragraph: HTMLElement;
-}
+} & (
+  | { mode: 'paragraph'; height: number; offset: number }
+  | { mode: 'single'; horizontalFrame?: NativeHorizontalFrame }
+);
+
+type PaintRun = { element: HTMLElement; bold: boolean; italic: boolean };
+type PaintContext = Pick<RenderContext, 'nativeGlyphRuns' | 'fontFaceMetrics'>;
 
 /** Record only inspected physical faces; the slide owns this pending paint list. */
 export function recordNativeGlyphParagraph(
   paragraph: HTMLElement,
-  runs: readonly { element: HTMLElement; bold: boolean; italic: boolean }[],
+  runs: readonly PaintRun[],
   family: string,
   height: number,
   offset: number,
-  ctx: Pick<RenderContext, 'nativeGlyphRuns' | 'fontFaceMetrics'>,
+  ctx: PaintContext,
 ): void {
   if (!ctx.nativeGlyphRuns || !(height > 0) || !Number.isFinite(height) || !Number.isFinite(offset))
     return;
@@ -29,7 +37,43 @@ export function recordNativeGlyphParagraph(
   // that line's position has an independently verified native grid.
   const first = runs[0]?.element;
   if (!first?.textContent?.trim()) return;
-  const grid = { height, offset, first, paragraph };
+  recordRuns(runs, family, { mode: 'paragraph', height, offset, first, paragraph }, ctx);
+}
+
+/** A verified single line keeps its connected baseline, including center/bottom
+ * anchors. Its authored horizontal frame avoids CSS's 1/64px layout rounding. */
+export function recordNativeGlyphSingleLine(
+  paragraph: HTMLElement,
+  runs: readonly PaintRun[],
+  family: string,
+  horizontalFrame: NativeHorizontalFrame | undefined,
+  ctx: PaintContext,
+): void {
+  const first = runs[0]?.element;
+  if (!ctx.nativeGlyphRuns || !first?.textContent?.trim()) return;
+  const frame =
+    horizontalFrame &&
+    Number.isFinite(horizontalFrame.left) &&
+    Number.isFinite(horizontalFrame.width) &&
+    horizontalFrame.width > 0
+      ? { ...horizontalFrame }
+      : undefined;
+  recordRuns(
+    runs,
+    family,
+    { mode: 'single', first, paragraph, ...(frame ? { horizontalFrame: frame } : {}) },
+    ctx,
+  );
+}
+
+function recordRuns(
+  runs: readonly PaintRun[],
+  family: string,
+  grid: ParagraphGrid,
+  ctx: PaintContext,
+): void {
+  const pending = ctx.nativeGlyphRuns;
+  if (!pending) return;
   for (const run of runs) {
     const metrics = ctx.fontFaceMetrics?.(family, run.bold, run.italic);
     const units = metrics?.lineMetrics?.unitsPerEm;
@@ -42,12 +86,17 @@ export function recordNativeGlyphParagraph(
       (run.italic && metrics.syntheticItalic !== false)
     )
       continue;
-    ctx.nativeGlyphRuns.push({
+    const entry = {
       element: run.element,
       hasGlyph: metrics.hasGlyph,
       grid,
       reference: { family, bold: run.bold, italic: run.italic, units, points: Number(size[1]) },
-    });
+    };
+    // One physical text run owns one paint. A later single-line alignment can
+    // replace the earlier body grid without painting its antialiasing twice.
+    const index = pending.findIndex((item) => item.element === run.element);
+    if (index < 0) pending.push(entry);
+    else pending[index] = entry;
   }
 }
 

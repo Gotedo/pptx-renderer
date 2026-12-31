@@ -77,12 +77,15 @@ interface Glyph {
   x: number;
   baseline: number;
   rawTop: number;
+  localX: number;
 }
 interface Plan {
   node: Text;
   paragraph: HTMLElement;
   style: PaintStyle;
   glyphs: Glyph[];
+  nativeWidth: number;
+  originGrid: number;
 }
 
 export function paintNativeGlyphs(
@@ -106,7 +109,7 @@ export function paintNativeGlyphs(
   const paragraphCells = new Map(runs.map((run) => [run.grid.paragraph, run.grid]));
   const plans: Plan[] = [];
   let count = 0;
-  for (const { element, hasGlyph, reference } of runs) {
+  for (const { element, hasGlyph, reference, grid: cell } of runs) {
     if (!root.contains(element)) continue;
     let transformed = false;
     for (let a: HTMLElement | null = element; a; a = a.parentElement) {
@@ -139,6 +142,7 @@ export function paintNativeGlyphs(
         paragraph = run.closest('div');
       if (!paragraph || !node.data.trim() || node.data.length > 8192) continue;
       if (
+        cell.mode !== 'single' &&
         !['flex-start', 'flow-start', 'start', 'normal'].includes(
           getComputedStyle(paragraph.parentElement!).justifyContent,
         )
@@ -200,6 +204,7 @@ export function paintNativeGlyphs(
       if (!nativeFace) continue;
       const glyphs = [];
       let nativeX = 0,
+        firstNativeX = 0,
         lineTop = -Infinity,
         previous: string | undefined;
       let nativeValid = true;
@@ -213,6 +218,7 @@ export function paintNativeGlyphs(
         if (rect.width <= 0 || rect.height <= 0) continue;
         if (Math.abs(rect.top - lineTop) > 0.1 * scale) {
           nativeX = (rect.left - bounds.left) / scale;
+          firstNativeX = nativeX;
           lineTop = rect.top;
           previous = undefined;
         }
@@ -234,6 +240,7 @@ export function paintNativeGlyphs(
           x: bounds.left + (Math.floor(nativeX * grid + 1e-7) / grid) * scale,
           baseline: Math.round((rect.top + connectedAscent) * dpr) / dpr,
           rawTop: rect.top,
+          localX: nativeX,
         });
         nativeX += advance + (parseFloat(css.letterSpacing) || 0);
         previous = char;
@@ -241,7 +248,15 @@ export function paintNativeGlyphs(
       if (!nativeValid) continue;
       count += glyphs.length;
       if (count > 16384) return 0;
-      if (glyphs.length) plans.push({ node, paragraph, style, glyphs });
+      if (glyphs.length)
+        plans.push({
+          node,
+          paragraph,
+          style,
+          glyphs,
+          nativeWidth: nativeX - firstNativeX,
+          originGrid: grid,
+        });
     }
     // Keep a shaping run atomic. Nested fallback faces and unsupported tokens
     // must retain all their original DOM paint, without partial transparency.
@@ -260,43 +275,79 @@ export function paintNativeGlyphs(
       css = getComputedStyle(paragraph);
     const cell = paragraphCells.get(paragraph);
     if (!cell) continue;
-    const parent = paragraph.parentElement;
-    const firstParagraph = parent?.firstElementChild;
-    if (!parent || !firstParagraph || !(cell.height > 0) || !Number.isFinite(cell.offset)) continue;
-    const origin = firstParagraph.getBoundingClientRect().top;
-    const firstRun = cell.first;
-    if (!firstRun) continue;
-    const firstWalker = document.createTreeWalker(firstRun, NodeFilter.SHOW_TEXT);
-    let firstNode: Text | undefined;
-    while (firstWalker.nextNode()) {
-      const n = firstWalker.currentNode as Text;
-      if (n.data.trim()) {
-        firstNode = n;
-        break;
-      }
-    }
-    if (!firstNode) continue;
-    const firstRange = document.createRange();
-    firstRange.setStart(firstNode, 0);
-    firstRange.setEnd(firstNode, 1);
-    const firstTop = firstRange.getBoundingClientRect().top;
-    let valid = true;
-    for (const plan of group)
-      for (const glyph of plan.glyphs) {
-        const lineIndex = Math.round((glyph.rawTop - firstTop) / (cell.height * scale));
-        if (
-          lineIndex < 0 ||
-          Math.abs(glyph.rawTop - firstTop - lineIndex * cell.height * scale) > 0.15 * scale
-        ) {
-          valid = false;
+    if (cell.mode === 'paragraph') {
+      const parent = paragraph.parentElement;
+      const firstParagraph = parent?.firstElementChild;
+      if (!parent || !firstParagraph || !(cell.height > 0) || !Number.isFinite(cell.offset))
+        continue;
+      const origin = firstParagraph.getBoundingClientRect().top;
+      const firstRun = cell.first;
+      if (!firstRun) continue;
+      const firstWalker = document.createTreeWalker(firstRun, NodeFilter.SHOW_TEXT);
+      let firstNode: Text | undefined;
+      while (firstWalker.nextNode()) {
+        const n = firstWalker.currentNode as Text;
+        if (n.data.trim()) {
+          firstNode = n;
           break;
         }
-        const local = Math.round(
-          (rect.top - origin) / scale + cell.offset + lineIndex * cell.height,
-        );
-        glyph.baseline = Math.round((origin + local * scale) * dpr) / dpr;
       }
-    if (!valid) continue;
+      if (!firstNode) continue;
+      const firstRange = document.createRange();
+      firstRange.setStart(firstNode, 0);
+      firstRange.setEnd(firstNode, 1);
+      const firstTop = firstRange.getBoundingClientRect().top;
+      let valid = true;
+      for (const plan of group)
+        for (const glyph of plan.glyphs) {
+          const lineIndex = Math.round((glyph.rawTop - firstTop) / (cell.height * scale));
+          if (
+            lineIndex < 0 ||
+            Math.abs(glyph.rawTop - firstTop - lineIndex * cell.height * scale) > 0.15 * scale
+          ) {
+            valid = false;
+            break;
+          }
+          const local = Math.round(
+            (rect.top - origin) / scale + cell.offset + lineIndex * cell.height,
+          );
+          glyph.baseline = Math.round((origin + local * scale) * dpr) / dpr;
+        }
+      if (!valid) continue;
+    } else if (group.length === 1 && cell.horizontalFrame) {
+      const frame = cell.horizontalFrame;
+      const plain = ![
+        css.paddingLeft,
+        css.paddingRight,
+        css.marginLeft,
+        css.marginRight,
+        css.textIndent,
+      ].some((value) => parseFloat(value));
+      // Four CSS layout boundaries can each lose 1/64px. Host translations or
+      // resized frames keep the connected DOM origin instead of authored geometry.
+      const unchangedFrame =
+        Math.abs((rect.left - bounds.left) / scale - frame.left) < 1 / 16 &&
+        Math.abs(rect.width / scale - frame.width) < 1 / 16;
+      const alignment = css.textAlign;
+      const factor = ['center', '-webkit-center'].includes(alignment)
+        ? 0.5
+        : ['right', 'end', '-webkit-right'].includes(alignment)
+          ? 1
+          : ['left', 'start', '-webkit-left'].includes(alignment)
+            ? 0
+            : undefined;
+      if (plain && unchangedFrame && factor !== undefined) {
+        const plan = group[0];
+        const correction =
+          frame.left + (frame.width - plan.nativeWidth) * factor - plan.glyphs[0].localX;
+        for (const glyph of plan.glyphs) {
+          glyph.x =
+            bounds.left +
+            (Math.floor((glyph.localX + correction) * plan.originGrid + 1e-7) / plan.originGrid) *
+              scale;
+        }
+      }
+    }
     const padding = Math.max(...group.map((g) => parseFloat(g.style.fontSize))) * scale * 1.5;
     const glyphs = group.flatMap((g) => g.glyphs);
     const left = Math.floor((Math.min(...glyphs.map((g) => g.x)) - padding) * dpr) / dpr;

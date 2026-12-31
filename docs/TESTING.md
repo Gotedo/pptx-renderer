@@ -2499,3 +2499,67 @@ comparison pairs. The refreshed live result contains both wedges, with zero
 evaluation/oracle errors and cached artifacts for all 59 pages. Original
 presentation, native references and font inputs remain unchanged. New reviewer
 updates are retained and remain separate from automated quality verdicts.
+
+### Single-line native glyph origins
+
+Eligible default `noAutofit` single lines now use the native glyph painter after
+their existing connected-baseline alignment. A single-line registration replaces
+an earlier body registration for the same run: painting both darkens antialiased
+edges. The original DOM text, baseline, paragraph flow and frame clipping remain
+available. Decorated, outlined, shadowed, rotated, grouped, unsupported or
+synthetic text retains its existing paint; highlights retain their DOM background.
+
+ShapeRenderer supplies the authored content frame at EMU-derived precision.
+For a plain one-run line, native advance width and paragraph alignment determine
+the glyph origin before raster quantization. Using only `getBoundingClientRect`
+loses fractions at CSS's 1/64px boundaries; slide 52 crosses a glyph-pixel boundary
+with approximately 0.01px of origin error. Host translations/resizing and
+paragraph indentation retain their connected DOM origin. Kerning remains
+unchanged; globally quantizing pair adjustments regresses independent body cases.
+
+```bash
+test/e2e/.venv/bin/python test/e2e/scripts/generate_singleline_raster_controls.py \
+  docs/agent-tmp/singleline-raster-controls
+corepack pnpm build
+corepack pnpm exec vitest run --maxWorkers=1
+PLAYWRIGHT_CHANNEL=chrome corepack pnpm exec playwright test \
+  --config test/browser/playwright.config.ts \
+  test/browser/native-single-line-glyph-paint.spec.ts \
+  test/browser/native-body-glyph-paint.spec.ts \
+  test/browser/default-anchor-baselines.spec.ts \
+  test/browser/preset-text-rectangles.spec.ts \
+  test/browser/font-advances.spec.ts test/browser/authored-underlines.spec.ts \
+  --workers=1
+```
+
+The generator preserves existing outputs and produces 144 owned, font-free
+controls on 12 slides: Arial/Avenir, regular/bold, 20/36pt, three vertical anchors,
+three horizontal alignments and kerning on/off. Both horizontal phases recur,
+but phase and kerning are coupled between columns; isolate kerning using the
+separate font-origin matrix. Export directly from installed PowerPoint at
+1280×720 before evaluating. Generated coverage remains observation-only.
+
+Across 480 native controls, 258 improve, 220 remain unchanged and two decline by
+0.00042948 SSIM. Both residuals are right-aligned Avenir bold 20pt without
+kerning, at center/bottom anchors, and remain above 0.99. The 144 multiline
+font-origin controls retain byte-identical screenshots on all 36 pages; the
+ordinary/compact anchor matrices have no declines. These observations establish
+bounded behavior rather than full font-raster parity.
+
+All 4,438 unit tests and 155 source/built browser checks pass. The browser matrix
+checks one paint per run, exact fractional frame origins, all anchors and
+alignments, zoom, adjacent runs, clipping, highlights, host translations/resizing,
+font/paint/layout opt-outs, detached readiness and disposal. Build, typecheck,
+lint, package verification and publint pass. The browser entry remains within its
+unchanged 500kB budget at 496.55kB gzip.
+
+The normal renderer capture, with no module overrides, improves 48 original
+Teach-Music pages and leaves 11 unchanged. Pages 1, 14 and 22 newly reach 0.99;
+32/59 pages now meet that threshold, mean RGB SSIM is 0.98766214, and pages 47/50
+score 0.99270836/0.99299075. Slide 52 improves to 0.96026663 and retains both
+authored wedges. The minimum remains 0.95495433; none is pixel-perfect and the
+full-deck target remains incomplete. Evidence is under
+`docs/agent-tmp/teach-music/singleline-integrated-final-all/`, with native-control
+summaries in `singleline-production-native-summary.json`. Original PPTX/PDF/PNG
+references, font inputs and reviewer notes remain unchanged. The live API also
+has prepared artifacts for all 59 pages, 32 at 0.99 and zero evaluation/oracle errors.

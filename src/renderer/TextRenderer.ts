@@ -33,7 +33,11 @@ import { alignSingleLineTableText, type ParagraphFontAlignment } from './TableTe
 import { defaultNumberBaselineOffset } from './NumberedTextLayout';
 import { percentageLineCell } from './PercentageTextLayout';
 import { singleLineBaselineOffset } from './SingleLineTextLayout';
-import { recordNativeGlyphParagraph } from './NativeGlyphState';
+import {
+  recordNativeGlyphParagraph,
+  recordNativeGlyphSingleLine,
+  type NativeHorizontalFrame,
+} from './NativeGlyphState';
 
 // ---------------------------------------------------------------------------
 // Style Inheritance Helpers
@@ -1136,6 +1140,7 @@ interface DefaultSingleLineParagraph {
   bold: boolean;
   italic: boolean;
   text: string;
+  horizontalFrame?: NativeHorizontalFrame;
 }
 
 /** Paint one default line on the native raster baseline, keeping the original
@@ -1221,6 +1226,7 @@ function alignDefaultSingleLine(row: DefaultSingleLineParagraph, ctx: RenderCont
       item.element.style.position = 'relative';
       item.element.style.top = `${(parseFloat(item.element.style.top) || 0) + delta}px`;
     }
+    recordNativeGlyphSingleLine(row.paragraph, row.runs, row.family, row.horizontalFrame, ctx);
   });
 }
 
@@ -1718,6 +1724,8 @@ export type DrawingMLVerticalTextMode =
 interface RenderTextBodyOptions {
   /** Ordinary shape text uses presentation/local levels; master text styles belong to placeholders. */
   isShapeText?: boolean;
+  /** Authored content frame in slide pixels, before browser layout rounding. */
+  nativeHorizontalFrame?: NativeHorizontalFrame;
   /** When set, used as text color when the run has no explicit color (e.g. table style tcTxStyle). */
   cellTextColor?: string;
   /** When set, applies bold from table style tcTxStyle (overrides inherited, yields to explicit run rPr). */
@@ -3723,6 +3731,7 @@ export function renderTextBody(
         bold: !!paragraphRunStyle.bold,
         italic: !!paragraphRunStyle.italic,
         text: paragraph.runs.map((run) => run.text ?? '').join(''),
+        horizontalFrame: options.nativeHorizontalFrame,
       };
     }
     container.appendChild(paraDiv);

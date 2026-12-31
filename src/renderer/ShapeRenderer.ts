@@ -3221,6 +3221,7 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
       let isVerticalText = false;
       let verticalTextMode: DrawingMLVerticalTextMode | undefined;
       let textAnchor: string | null | undefined;
+      let nativeHorizontalFrame: { left: number; width: number } | undefined;
       const isSingleLineSpAutoFit =
         !!hasSpAutoFit && !hasNormAutofit && isSingleLineTextBody(textBody);
       const hasCenteredParagraphs = hasExplicitCenteredParagraph(textBody);
@@ -3286,6 +3287,12 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
         textContainer.style.paddingTop = `${effectiveTopPad}px`;
         textContainer.style.paddingRight = `${rightPad}px`;
         textContainer.style.paddingBottom = `${effectiveBottomPad}px`;
+        if (!ctx.groupDepth) {
+          nativeHorizontalFrame = {
+            left: node.position.x + (textBounds?.x ?? 0) + leftPad,
+            width: (textBounds?.w ?? node.size.w) - leftPad - rightPad,
+          };
+        }
 
         // Vertical text support (bodyPr@vert)
         if (vert === 'eaVert') {
@@ -3353,6 +3360,7 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
       const paragraphCount = visibleParagraphCount(textBody);
       const textOptions = {
         isShapeText: true,
+        ...(nativeHorizontalFrame ? { nativeHorizontalFrame } : {}),
         trimOuterParagraphSpacing: !parseOoxmlBool(
           bodyPr?.attr('spcFirstLastPara') ?? fallbackBp?.attr('spcFirstLastPara'),
         ),
