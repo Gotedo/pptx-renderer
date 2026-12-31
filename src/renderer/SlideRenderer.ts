@@ -248,6 +248,7 @@ export function renderSlide(
   ctx.asyncTasks = asyncTasks;
   ctx.fontLineHeightUnit = configuredFontUse.lineHeightUnit;
   ctx.fontFaceMetrics = configuredFontUse.faceMetrics;
+  ctx.nativeGlyphRuns = [];
   ctx.fontAdvanceFont = configuredFontUse.advanceFont;
   ctx.configuredFontsReady = configuredFontUse.ready;
   ctx.fontFaces = options?.fontFaces;
@@ -354,7 +355,27 @@ export function renderSlide(
   // Build SlideHandle
   let disposed = false;
   const mediaUrlCache = ctx.mediaUrlCache;
-  const ready = Promise.allSettled(asyncTasks).then(() => undefined);
+  const ready = Promise.allSettled(asyncTasks)
+    .then(async () => {
+      if (abortController.signal.aborted || !ctx.nativeGlyphRuns?.length) return;
+      const { paintNativeGlyphs } = await import('./NativeGlyphPaint');
+      if (abortController.signal.aborted) return;
+      const restore = temporarilyConnectForMeasurement(container);
+      try {
+        paintNativeGlyphs(
+          container,
+          presentation.width,
+          presentation.height,
+          ctx.nativeGlyphRuns,
+          abortController.signal,
+        );
+      } finally {
+        restore();
+      }
+    })
+    .catch((error: unknown) => {
+      options?.onNodeError?.('__native_text__', error);
+    });
 
   const dispose = (): void => {
     if (disposed) return;

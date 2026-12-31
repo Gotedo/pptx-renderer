@@ -19,6 +19,7 @@ import type {
   FontAdvanceResolver,
 } from './ConfiguredFontLoader';
 import type { EmbeddedFontLimits } from './EmbeddedFontLoader';
+import type { NativeGlyphRun } from './NativeGlyphState';
 
 export interface RenderContext {
   presentation: PresentationData;
@@ -42,6 +43,8 @@ export interface RenderContext {
   fontLineHeightUnit?: FontLineHeightUnitResolver;
   /** Original decoration and physical weight data for this render's live configured faces. */
   fontFaceMetrics?: FontFaceMetricsResolver;
+  /** Static configured-font body glyphs, painted after paragraph/autofit settlement. */
+  nativeGlyphRuns?: NativeGlyphRun[];
   /** Native horizontal advance faces owned by this render's configured byte fonts. */
   fontAdvanceFont?: FontAdvanceResolver;
   /** Font settlement lets metric-dependent styles fall back after a failed load. */

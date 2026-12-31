@@ -1,7 +1,19 @@
 type FontBounds = Pick<TextMetrics, 'fontBoundingBoxAscent' | 'fontBoundingBoxDescent'>;
 
 /** Baseline established by native default-paragraph controls, distinct from spcPct. */
-export function defaultParagraphBaseline(line: number, metrics: FontBounds): number {
+export function defaultParagraphBaseline(
+  line: number,
+  metrics: FontBounds,
+  native?: { ascent: number; descent: number },
+): number {
+  if (
+    native &&
+    Number.isFinite(native.ascent) &&
+    Number.isFinite(native.descent) &&
+    native.ascent > 0 &&
+    native.descent >= 0
+  )
+    return (line * native.ascent) / (native.ascent + native.descent);
   const ascentRatio =
     metrics.fontBoundingBoxAscent /
     (metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent);

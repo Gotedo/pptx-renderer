@@ -26,6 +26,10 @@ export type FontLineHeightUnitResolver = (
 export interface FontFaceMetrics {
   /** Unknown when the original font's physical weight cannot be inspected. */
   syntheticBold?: boolean;
+  /** Unknown when the requested slant cannot be verified from original bytes. */
+  syntheticItalic?: boolean;
+  /** Physical hhea/USE_TYPO_METRICS line bounds for inspected static TrueType faces. */
+  lineMetrics?: { unitsPerEm: number; ascent: number; descent: number };
   /** Original Windows ascent/descent, distinct from CSS and typographic line metrics. */
   windowsLineMetrics?: { unitsPerEm: number; ascent: number; descent: number };
   underline?: FontUnderlineMetrics;
@@ -63,6 +67,7 @@ interface LoadedFace {
   italic: boolean;
   lineHeightUnit: number | undefined;
   physicalWeight?: number;
+  lineMetrics?: FontFaceMetrics['lineMetrics'];
   physicalItalic?: boolean;
   windowsLineMetrics?: FontFaceMetrics['windowsLineMetrics'];
   underline?: FontUnderlineMetrics;
@@ -134,7 +139,11 @@ function findFace(
   return matching.reduce((best, face) => (distance(face) < distance(best) ? face : best));
 }
 
-function faceMetrics(face: LoadedFace | undefined, bold: boolean): FontFaceMetrics | undefined {
+function faceMetrics(
+  face: LoadedFace | undefined,
+  bold: boolean,
+  italic = false,
+): FontFaceMetrics | undefined {
   if (!face) return;
   const syntheticBold =
     !bold || face.weight[1] >= 600
@@ -144,6 +153,12 @@ function faceMetrics(face: LoadedFace | undefined, bold: boolean): FontFaceMetri
         : face.physicalWeight < 600;
   return {
     syntheticBold,
+    syntheticItalic: !italic
+      ? false
+      : face.physicalItalic === undefined
+        ? undefined
+        : !face.physicalItalic,
+    lineMetrics: face.lineMetrics && { ...face.lineMetrics },
     windowsLineMetrics: face.windowsLineMetrics && { ...face.windowsLineMetrics },
     underline: face.underline && { ...face.underline },
     hasGlyph: face.hasGlyph,
@@ -185,6 +200,11 @@ function createLoadedFace(config: FontFaceConfig, nativeAdvances = true): Loaded
         ? config.source
         : new Uint8Array(config.source);
   const metadata = bytes && readTrueTypeMetadata(bytes);
+  const metricOverride = [
+    config.descriptors?.ascentOverride,
+    config.descriptors?.descentOverride,
+    config.descriptors?.lineGapOverride,
+  ].some((value) => value !== undefined && value !== 'normal');
   const loaded: LoadedFace = {
     fontFace,
     registered: true,
@@ -194,6 +214,14 @@ function createLoadedFace(config: FontFaceConfig, nativeAdvances = true): Loaded
     italic: /^(?:italic|oblique)/.test(config.descriptors?.style ?? ''),
     lineHeightUnit: explicitLineHeightUnit(fontFace),
     physicalWeight: metadata?.weight,
+    lineMetrics:
+      metadata && !metadata.variable && !metricOverride
+        ? {
+            unitsPerEm: metadata.unitsPerEm,
+            ascent: metadata.ascent,
+            descent: Math.abs(metadata.descent),
+          }
+        : undefined,
     physicalItalic:
       metadata &&
       (metadata.italic || (metadata.italicAngle !== undefined && metadata.italicAngle !== 0)),
@@ -267,7 +295,9 @@ export function useConfiguredFonts(
     lineHeightUnit: (family, bold, italic) =>
       disposed ? undefined : findFace(loaded.faces, family, bold, italic)?.lineHeightUnit,
     faceMetrics: (family, bold, italic) =>
-      disposed ? undefined : faceMetrics(findFace(loaded.faces, family, bold, italic), bold),
+      disposed
+        ? undefined
+        : faceMetrics(findFace(loaded.faces, family, bold, italic), bold, italic),
     advanceFont: (family, points, bold, italic, nativeBold = false) => {
       if (disposed || !Number.isFinite(points) || points < 1 || points > 512) return;
       const face = findFace(loaded.faces, family, bold, italic);

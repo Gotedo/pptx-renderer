@@ -11,6 +11,8 @@ export interface TrueTypeMetadata {
   italicAngle?: number;
   windowsAscent: number;
   windowsDescent: number;
+  /** Variable fonts retain browser text layout and paint. */
+  variable?: boolean;
 }
 
 /** Read bounded sfnt metadata without modifying or interpreting glyph programs. */
@@ -88,5 +90,6 @@ export function readTrueTypeMetadata(bytes: Uint8Array): TrueTypeMetadata | unde
     italicAngle: angle !== undefined && Math.abs(angle) <= 90 ? angle : undefined,
     windowsAscent: os2.getUint16(74),
     windowsDescent: os2.getUint16(76),
+    ...(tables.has('fvar') ? { variable: true } : {}),
   };
 }

@@ -42,6 +42,33 @@ beforeEach(() => {
 });
 
 describe('ConfiguredFontLoader', () => {
+  it('keeps physical line metrics separate from Windows clipping and excludes variable faces', async () => {
+    installFontMocks();
+    const use = useConfiguredFonts([
+      { family: 'Physical Hhea', source: metricFont() },
+      { family: 'Physical Typo', source: metricFont({ typo: true }) },
+      { family: 'Variable Metrics', source: metricFont({ variable: true }) },
+      { family: 'Uninspected', source: 'local(Arial)' },
+      { family: 'Partial Override', source: metricFont(), descriptors: { ascentOverride: '130%' } },
+    ]);
+    await use.ready;
+    const hhea = use.faceMetrics('Physical Hhea', false, false)?.lineMetrics;
+    expect(hhea).toEqual({ unitsPerEm: 1000, ascent: 900, descent: 200 });
+    expect(use.faceMetrics('Physical Typo', false, false)?.lineMetrics).toEqual({
+      unitsPerEm: 1000,
+      ascent: 800,
+      descent: 250,
+    });
+    hhea!.ascent = 1;
+    expect(use.faceMetrics('Physical Hhea', false, false)?.lineMetrics?.ascent).toBe(900);
+    expect(use.faceMetrics('Variable Metrics', false, false)?.lineMetrics).toBeUndefined();
+    expect(use.faceMetrics('Uninspected', false, false)?.lineMetrics).toBeUndefined();
+    expect(use.faceMetrics('Partial Override', false, false)?.lineMetrics).toBeUndefined();
+    expect(use.faceMetrics('Physical Hhea', false, true)?.syntheticItalic).toBe(true);
+    expect(use.faceMetrics('Uninspected', false, true)?.syntheticItalic).toBeUndefined();
+    use.dispose();
+    expect(use.faceMetrics('Physical Hhea', false, false)).toBeUndefined();
+  });
   it('keeps original Windows line metrics scoped to the selected live face', async () => {
     installFontMocks();
     const use = useConfiguredFonts([

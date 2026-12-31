@@ -2389,3 +2389,59 @@ PowerPoint's paragraph-layout rounding. Reapplying it to already quantized
 paragraph origins would not establish the missing alignment contract. The
 default X sweep retains byte-identical per-face measurement rows under the same
 inputs; only tool hashes and report timestamps change.
+
+### Integrated native body glyph paint
+
+Eligible top-anchored horizontal Latin body cells now separate original font-unit
+advances, logical paragraph baselines and nearest-pixel glyph paint. Static
+configured TrueType faces supply physical `hhea`/`USE_TYPO_METRICS` bounds; partial
+or complete CSS metric overrides, variable fonts and unknown/synthetic styles
+retain their existing paint. Bounded Canvas measurements recover integer font
+units without committing font binaries or adding a font-program interpreter.
+The font-advance control set improves in 36 cases and remains unchanged in four
+against a freshly captured accepted-renderer baseline, with no SSIM declines.
+
+Text stays in its original DOM nodes. A run is painted atomically only when every
+visible text node is supported; nested fallback faces and invisible shaping
+controls retain DOM paint. Leading empty runs keep their native empty-line
+behavior. The glyph layer follows the text frame's clipping policy and lives
+outside its autofit measurements. The helper loads lazily, uses per-render
+measurement caches, and honors slide cancellation and configured-font disposal.
+Native-size fidelity is distinct from layout/scale stability at other zooms.
+
+Run the focused source/built integration matrix after building:
+
+```bash
+pnpm build
+PLAYWRIGHT_CHANNEL=chrome pnpm exec playwright test \
+  --config test/browser/playwright.config.ts \
+  test/browser/native-body-glyph-paint.spec.ts \
+  test/browser/default-anchor-baselines.spec.ts --workers=1
+pnpm exec vitest run --maxWorkers=2
+```
+
+The focused browser matrix has 33 passing checks covering scale, nested and
+adjacent runs, wrapping, soft breaks, separate paragraphs, shrinking, groups,
+clipping, metric/paint/shaping opt-outs, detached readiness and cancellation.
+All 4,422 unit tests pass. The broader body/autofit/percentage/anchor/metric browser
+matrix has 368 passes and three existing `configured-font-metrics.spec.ts`
+failures. All three reproduce with the same assertions on a clean `ba07313`
+archive: the reduced metric line-box ratio, the old `1.547` spacing expectation
+and the table paragraph-family expectation. Keep them visible rather than
+attributing them to this change. Build, typecheck, lint, package verification,
+publint and the unchanged bundle-size limits pass.
+
+Against all 59 original 1280×720 PowerPoint PNGs with the unchanged v7 font
+profile, 28 slides improve and 31 remain unchanged. Mean RGB SSIM rises from
+0.97968967 to 0.98575491; pages at or above 0.99 rise from 20 to 29. Newly passing
+pages are 3, 16, 20, 24, 29, 35, 43, 47 and 50. The minimum is 0.95495433 and
+none is pixel-perfect; the all-page 0.99 goal remains incomplete. Source slides
+31 and 43 were also inspected directly against native output; residual text
+placement differences remain on 31.
+
+Local evidence is under `docs/agent-tmp/teach-music/native-body-static-final-all/`.
+The final safeguard capture has byte-identical PNGs to the preceding full
+measurement, so its metrics are reused only after verifying every original and
+rendered PNG hash. The live comparison API separately reports 29 pages at 0.99,
+zero evaluation/oracle errors and prepared cached artifacts for all 59 pages.
+Original PPTX/PDF/PNG references, licensed fonts and reviewer notes are preserved.

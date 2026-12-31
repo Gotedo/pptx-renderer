@@ -33,6 +33,7 @@ import { alignSingleLineTableText, type ParagraphFontAlignment } from './TableTe
 import { defaultNumberBaselineOffset } from './NumberedTextLayout';
 import { percentageLineCell } from './PercentageTextLayout';
 import { singleLineBaselineOffset } from './SingleLineTextLayout';
+import { recordNativeGlyphParagraph } from './NativeGlyphState';
 
 // ---------------------------------------------------------------------------
 // Style Inheritance Helpers
@@ -1785,6 +1786,10 @@ export function renderTextBody(
   options?: RenderTextBodyOptions,
 ): void {
   const textBody = resolveTextFields(sourceTextBody, ctx);
+  const topNativeAnchor =
+    (textBody.bodyProperties?.attr('anchor') ??
+      textBody.layoutBodyProperties?.attr('anchor') ??
+      't') === 't';
   const layoutPh = placeholder
     ? findMatchingLayoutPlaceholder(
         ctx.layout.placeholders.map((entry) => entry.node),
@@ -3103,6 +3108,15 @@ export function renderTextBody(
         const line = px * 1.2 * nativeLineRatio!;
         const baseline = measureCssLineBaseline(font, line, m);
         const shift = line * 0.75 - baseline;
+        if (topNativeAnchor)
+          recordNativeGlyphParagraph(
+            paraDiv,
+            nativePaintRuns,
+            paragraphFonts[0],
+            line,
+            line * 0.75,
+            ctx,
+          );
         paraDiv.style.fontFamily = family;
         paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
         paraDiv.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
@@ -3337,8 +3351,24 @@ export function renderTextBody(
         // Reduction removes leading without shrinking glyphs. At/below single
         // spacing the removed leading comes from the native default cell.
         const targetBaseline =
-          bodyLineRatio > 1 ? line * 0.75 : defaultParagraphBaseline(base, m) - (base - line);
+          bodyLineRatio > 1
+            ? line * 0.75
+            : defaultParagraphBaseline(
+                base,
+                m,
+                nativeBodyLineMetrics(ctx, paragraphFonts[0], paragraphRunStyle, topNativeAnchor),
+              ) -
+              (base - line);
         const shift = targetBaseline - measureCssLineBaseline(font, line, m);
+        if (topNativeAnchor)
+          recordNativeGlyphParagraph(
+            paraDiv,
+            nativePaintRuns,
+            paragraphFonts[0],
+            line,
+            targetBaseline,
+            ctx,
+          );
         paraDiv.style.fontFamily = family;
         paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
         paraDiv.style.fontStyle = paragraphRunStyle.italic ? 'italic' : 'normal';
@@ -3445,8 +3475,25 @@ export function renderTextBody(
         const ratio = merged.lineHeightPercent! - lnSpcReduction,
           base = ((points * 4) / 3) * 1.2,
           line = base * ratio;
-        const target = ratio > 1 ? line * 0.75 : defaultParagraphBaseline(base, m) - (base - line);
+        const target =
+          ratio > 1
+            ? line * 0.75
+            : defaultParagraphBaseline(
+                base,
+                m,
+                nativeBodyLineMetrics(ctx, paragraphFonts[0], paragraphRunStyle, topNativeAnchor),
+              ) -
+              (base - line);
         const shift = target - measureCssLineBaseline(font, line, m);
+        if (topNativeAnchor)
+          recordNativeGlyphParagraph(
+            paraDiv,
+            nativePaintRuns,
+            paragraphFonts[0],
+            line,
+            target,
+            ctx,
+          );
         paraDiv.style.fontSize = points + 'pt';
         paraDiv.style.fontFamily = family;
         paraDiv.style.fontWeight = paragraphRunStyle.bold ? 'bold' : 'normal';
@@ -3720,4 +3767,17 @@ export function renderTextBody(
       Promise.allSettled(prior).then(() => alignDefaultNumberedParagraphs(numberRows, ctx)),
     );
   }
+}
+
+function nativeBodyLineMetrics(
+  ctx: RenderContext,
+  family: string,
+  style: MergedRunStyle,
+  top: boolean,
+) {
+  if (!top || !ctx.nativeGlyphRuns) return;
+  const metrics = ctx.fontFaceMetrics?.(family, style.bold === true, style.italic === true);
+  return metrics?.syntheticBold === false && (!style.italic || metrics.syntheticItalic === false)
+    ? metrics.lineMetrics
+    : undefined;
 }

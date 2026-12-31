@@ -2,6 +2,7 @@
 export function metricFont(
   options: {
     typo?: boolean;
+    variable?: boolean;
     ascent?: number;
     gap?: number;
     underline?: { position: number; thickness: number };
@@ -44,6 +45,7 @@ export function metricFont(
     post.setInt16(10, options.underline.thickness);
     tables.push({ tag: 'post', data });
   }
+  if (options.variable) tables.push({ tag: 'fvar', data: new Uint8Array(16) });
   let size = 12 + tables.length * 16;
   for (const table of tables) size += Math.ceil(table.data.length / 4) * 4;
   const bytes = new Uint8Array(size),

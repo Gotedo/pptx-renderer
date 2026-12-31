@@ -284,6 +284,12 @@ DrawingML text. The renderer retains glyph outlines and kerning, shares derived 
 between live handles, and removes them after the last dependent handle is disposed.
 CSS sources, WOFF/WOFF2 containers, and variable fonts retain browser advance metrics.
 
+Inspected static TrueType faces also enable native glyph paint for eligible top-anchored,
+horizontal Latin body text at native slide size. Logical advances and paragraph layout stay
+separate from rounded glyph raster sizes; the original text nodes and hyperlink targets remain
+in the DOM. Synthetic styles, decorations, nested fallback faces, leading empty runs and unsupported
+shaping retain browser paint. The paint helper loads only when an eligible body needs it.
+
 When a font needs native line metrics, supply all three percentage descriptors:
 `ascentOverride`, `descentOverride`, and `lineGapOverride`. Their sum defines the line unit
 for horizontal default and percentage DrawingML spacing. For example, measured overrides of `102.5%`,
