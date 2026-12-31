@@ -92,7 +92,7 @@ for (const scope of ['slide', 'master', 'layout', 'group']) {
         },
         { scope, lazy },
       );
-      expect(attributes).toEqual([1, 0.02, 0, 1]);
+      expect(attributes).toEqual([1, 1, 0, 1]);
       const png = PNG.sync.read(await page.locator('#opacity-slide').screenshot());
       const pixel = (x: number, y: number) => [
         ...png.data.subarray((y * png.width + x) * 4, (y * png.width + x) * 4 + 3),

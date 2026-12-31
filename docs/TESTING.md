@@ -2010,3 +2010,47 @@ The native PDF's Wingdings arrow has the same decomposed outline and horizontal
 advance as the configured face. Replacing that font does not explain this
 mismatch. The accepted deck remains at 20/59 slides at or above 0.99 SSIM; mixed
 symbol line-cell and anchor behavior still need a verified correction.
+
+### PNG image-fill alpha quantization
+
+`generate_blip_alpha_controls.py OUTPUT_DIRECTORY` generates 60 native cases on
+15 slides: white/navy backgrounds, 0/2/10/50/100% alpha, native/integer/fractional
+scaling, rectangle/ellipse clips, eight authored RGB colors and six source alpha
+values. The default includes explicit empty effect lists. `--theme-effects`
+retains the template's effect references as a separate composition regression
+matrix. Both modes reproduce all 67 package parts, case metadata and the generated
+PNG; the fixtures are observation-only.
+
+PowerPoint rounds source premultiplied RGB bytes, multiplies and rounds both RGB
+and alpha, then scales the resulting bitmap. Retaining floating CSS/SVG opacity
+introduces different byte rounding. For example, `[245,130,31,128]` at 2% opacity
+becomes premultiplied `[2,1,0,3]`, yielding `[254,253,252]` over white. Multiplying
+unpremultiplied RGB or changing only the alpha channel gives different colors.
+
+The renderer prepares static 8-bit PNG image fills at source resolution, caches
+the resulting URL with the existing media resources and shares concurrent work.
+Both eager and lazy image-fill paths await that preparation. Canceled renders do
+not register new URLs; cache ownership remains with the slide/viewer. Animated,
+16-bit, malformed, excessive-size, non-PNG and external sources retain their
+existing paths. Shape effects and 3D also retain their existing composition.
+
+The flat native matrix has 36 gains and 24 unchanged cases in SSIM, color MAE and
+exact pixels, with all 2,400 interior color samples matching PowerPoint exactly.
+Two binary foreground diagnostics decline slightly at color thresholds; these
+are not geometry regressions and do not override the direct RGB evidence. The
+60 inherited-effect cases remain byte-identical to the prior renderer. Direct
+SVG alpha-transfer probes were rejected because partially transparent source
+pixels did not preserve native rounding.
+
+`pngOpacity.test.ts` covers native byte values and invalid-input guards.
+`premultiplied-image-opacity.spec.ts` reproduces the original mismatch and checks
+source/built entries, both backgrounds and shared resource reuse.
+`png-opacity-lifecycle.spec.ts` checks concurrent decoding, cancellation and
+unsupported inputs. Retain the shape-image-opacity, media/group, background,
+package and external-media checks for image readiness and container effects.
+
+The controlled Teach-Music deck improves 57 pages and leaves two unchanged in
+SSIM. Its mean exact-pixel fraction rises from 0.86695 to 0.93647; mean SSIM rises
+from 0.979603 to 0.979638. The count at or above 0.99 remains 20/59. Sample blank
+watermark regions now match about 95% of pixels exactly, so exact backgrounds,
+the all-page target and the critical 42-59 layout requirements remain open.

@@ -8,6 +8,7 @@ import { parseOoxmlBool } from '../parser/booleans';
 import { isExternalTargetMode } from '../parser/RelParser';
 import { applyReflectionEffect } from './ReflectionRenderer';
 import { resolveBlipOpacity } from '../utils/blipOpacity';
+import { preparePngOpacity } from '../utils/pngOpacity';
 
 /** True if the text body has at least one non-empty run (avoids covering shapes with empty placeholder text). */
 function hasVisibleText(textBody: TextBody): boolean {
@@ -497,8 +498,10 @@ function appendShapeBlipImage(
   pathD: string,
   bounds: { w: number; h: number },
   blipUrl: string,
+  ctx: RenderContext,
+  allowRasterAlpha: boolean,
   beforeNode?: ChildNode | null,
-): void {
+): Promise<void> | undefined {
   const clipId = `shape-clip-${++gradientIdCounter}`;
   const clipPath = document.createElementNS(svgNs, 'clipPath');
   clipPath.setAttribute('id', clipId);
@@ -526,6 +529,14 @@ function appendShapeBlipImage(
     svg.insertBefore(image, beforeNode);
   } else {
     svg.appendChild(image);
+  }
+  if (allowRasterAlpha && opacity > 0 && opacity < 1) {
+    return preparePngOpacity(blipUrl, opacity, ctx.mediaUrlCache, ctx.signal).then((prepared) => {
+      if (prepared && !ctx.signal?.aborted) {
+        image.setAttributeNS('http://www.w3.org/1999/xlink', 'href', prepared);
+        image.removeAttribute('opacity');
+      }
+    });
   }
 }
 
@@ -1917,6 +1928,25 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
 
   // ---- Resolve fill and line styles ----
   const spPr = node.source.child('spPr');
+  // ---- Effects (explicit effectLst or theme effectRef fallback) ----
+  let effectiveEffectLst = spPr.child('effectLst');
+  if (!effectiveEffectLst.exists()) {
+    const effectRef = node.source.child('style').child('effectRef');
+    const idx = effectRef.numAttr('idx') ?? 0;
+    if (idx > 0 && (ctx.theme.effectStyles?.length ?? 0) >= idx) {
+      const themeEffect = ctx.theme.effectStyles[idx - 1];
+      if (themeEffect.exists()) {
+        const lst = themeEffect.child('effectLst');
+        if (lst.exists()) effectiveEffectLst = lst;
+      }
+    }
+  }
+
+  const allowRasterAlpha =
+    !effectiveEffectLst.children().length &&
+    !spPr.child('effectDag').exists() &&
+    !spPr.child('scene3d').exists() &&
+    !spPr.child('sp3d').exists();
   // Explicit local fill wins, matching native PowerPoint. The background flag is the
   // fallback paint source, ahead of the style reference.
   const useBackgroundFill = node.useBackgroundFill === true && !node.fill?.exists() && !isLineLike;
@@ -2072,7 +2102,18 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
     // When shape has image fill (blipFill), render image clipped to path so complex graphics (e.g. slide 23 process) show
     if (blipUrl) {
       const defs = document.createElementNS(svgNs, 'defs');
-      appendShapeBlipImage(svgNs, svg, defs, blipFill, pathD, { w: svgW, h: svgH }, blipUrl);
+      const imageTask = appendShapeBlipImage(
+        svgNs,
+        svg,
+        defs,
+        blipFill,
+        pathD,
+        { w: svgW, h: svgH },
+        blipUrl,
+        ctx,
+        allowRasterAlpha,
+      );
+      if (imageTask) ctx.asyncTasks?.push(imageTask);
 
       if (multiPaths && multiPaths.length > 1 && usesOoxmlRuntimeMultiPath) {
         const detailGradientStroke =
@@ -2578,7 +2619,7 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
         const task = resolveShapeBlipUrlAsync(blipFill, ctx)
           .then((lazyBlipUrl) => {
             if (!lazyBlipUrl) return;
-            appendShapeBlipImage(
+            return appendShapeBlipImage(
               svgNs,
               svg,
               defs,
@@ -2586,6 +2627,8 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
               pathD,
               { w: svgW, h: svgH },
               lazyBlipUrl,
+              ctx,
+              allowRasterAlpha,
               path,
             );
           })
@@ -3588,20 +3631,6 @@ export function renderShape(node: ShapeNodeData, ctx: RenderContext): HTMLElemen
         if (document.fonts?.status === 'loading' && document.fonts.ready) {
           void document.fonts.ready.then(() => scheduleDynamicAutofit()).catch(() => undefined);
         }
-      }
-    }
-  }
-
-  // ---- Effects (explicit effectLst or theme effectRef fallback) ----
-  let effectiveEffectLst = spPr.child('effectLst');
-  if (!effectiveEffectLst.exists()) {
-    const effectRef = node.source.child('style').child('effectRef');
-    const idx = effectRef.numAttr('idx') ?? 0;
-    if (idx > 0 && (ctx.theme.effectStyles?.length ?? 0) >= idx) {
-      const themeEffect = ctx.theme.effectStyles[idx - 1];
-      if (themeEffect.exists()) {
-        const lst = themeEffect.child('effectLst');
-        if (lst.exists()) effectiveEffectLst = lst;
       }
     }
   }
