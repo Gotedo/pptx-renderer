@@ -2192,3 +2192,46 @@ slides. Both implementations were removed; the accepted renderer and its 20/59
 result remain unchanged. Future raster changes must validate size-dependent
 phases, shaping advances, alignment, baseline placement and container behavior
 against both native matrices and every original slide.
+
+### Separate logical font size from native glyph raster size
+
+The native raster probe accepts `--raster-size authored|nearest|floor|ceil` in
+PNG crop mode. The default preserves the authored CSS pixel size. Other modes
+change only the diagnostic glyph paint size: native reference pixels, PDF
+origins, crop coordinates and logical layout remain unchanged. The report records
+the selected mode and, for integer modes, each glyph's logical and raster sizes.
+Values within 0.0001px of an integer are snapped before floor/ceil to avoid
+promoting float32 PDF noise to a full pixel. Phase sweeps use `--phase-size`
+instead and reject a conflicting integer raster mode.
+
+```bash
+test/e2e/.venv/bin/python test/e2e/scripts/probe_native_font_raster.py \
+  docs/agent-tmp/teach-music/font-advance-control \
+  --font-profile test/e2e/testdata/font-profiles/teach-music/fonts-v7.json \
+  --glyph H --raster-size nearest \
+  --output docs/agent-tmp/native-nearest-raster-H.json
+```
+
+In the measured native font-advance matrix, PowerPoint's 20pt Arial H is painted
+at 27px while its logical advance remains based on 26⅔px. Nearest integer sizes
+also cover the 19pt/25⅓px autofit controls, where using ceil gives the wrong ink
+size. Across H/m/i/r in 40 cases, nearest-size CoreText paint exactly reproduces
+88/160 complete native crops, compared with 24/160 at authored sizes. After
+separately trimming each ink mask for diagnosis, 144/160 masks are byte-identical;
+the remaining 16 use synthetic bold on Avenir Next LT Pro Light. Trimming is a
+diagnostic separation of glyph shape and placement, never slide realignment or
+an acceptance score. Native placement still differs by up to two pixels.
+
+An experimental browser painter combining size-dependent horizontal phases and
+nearest raster sizes improves foreground IoU in all 144 font-origin controls,
+but still regresses SSIM in five, 24/40 font-advance controls and sampled original
+slides. It is not accepted. Preserve logical shaping/advances and paragraph flow
+when investigating integer glyph sizes; changing CSS font size alone would alter
+wrapping and alignment. Baseline placement and synthetic styles remain separate
+requirements. The accepted renderer still has 20/59 original slides at SSIM ≥0.99.
+
+Isolating nearest glyph size while retaining browser X origins also regresses
+20/40 font-advance controls and four of the 11 sampled original slides. Repainting
+unchanged integer sizes introduces small differences of its own. This second
+probe is likewise unaccepted; exact isolated masks do not establish a correct
+text paint path or paragraph baseline contract.

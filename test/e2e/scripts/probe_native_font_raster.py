@@ -203,6 +203,19 @@ def probe(options) -> dict:
                     bx, by = [v * 4 / 3 for v in trace['chars'][at][2]]
                     next_x = trace['chars'][at + 1][2][0] * 4 / 3
                     pixels = trace['size'] * 4 / 3
+                    raster_pixels = pixels
+                    if options.raster_size != 'authored':
+                        # PDF coordinates carry float32 noise around whole pixel sizes.
+                        if abs(pixels - round(pixels)) <= 1e-4:
+                            raster_pixels = round(pixels)
+                        if options.raster_size == 'nearest':
+                            raster_pixels = math.floor(raster_pixels + .5)
+                        elif options.raster_size == 'floor':
+                            raster_pixels = math.floor(raster_pixels)
+                        else:
+                            raster_pixels = math.ceil(raster_pixels)
+                        if raster_pixels < 1:
+                            raise ValueError('The selected raster size is less than one pixel')
                     left, top = math.floor(bx), math.floor(by - pixels)
                     crop_width, crop_height = math.floor(next_x) - left, math.ceil(pixels) + 5
                     if not (0 < crop_width <= 512 and 0 < crop_height <= 1024):
@@ -213,9 +226,11 @@ def probe(options) -> dict:
                     row = dict(case=case['name'], line=line_index, font=trace['font'],
                                fontSha256=sha256(path), glyphID=glyph_id, origin=[bx, by],
                                crop=[left, top, crop_width, crop_height], modes={})
+                    if options.raster_size != 'authored':
+                        row.update(fontSizePixels=pixels, rasterSizePixels=raster_pixels)
                     for quantize in [False, True]:
                         candidate = runtime.render(
-                            path.read_bytes(), glyph_id, pixels, (bx - left, by - top),
+                            path.read_bytes(), glyph_id, raster_pixels, (bx - left, by - top),
                             crop_width, crop_height, options.foreground, options.background, quantize,
                         )
                         delta = np.abs(candidate.astype(float) - reference)
@@ -242,6 +257,7 @@ def probe(options) -> dict:
         schemaVersion=1, planningMode='observation-only', generatedAt=datetime.now(timezone.utc).isoformat(),
         toolSha256=inputs[Path(__file__).resolve()],
         platform=platform.platform(), glyph=options.glyph, foreground=options.foreground,
+        rasterSize=options.raster_size,
         background=options.background, sourceSha256=sha256(folder / 'source.pptx'),
         casesSha256=sha256(folder / 'cases.json'), pdfSha256=sha256(folder / 'native.pdf'),
         fontProfileSha256=sha256(options.font_profile), nativePngSha256=native_hashes,
@@ -334,6 +350,8 @@ def main():
     parser.add_argument('--foreground', type=rgb, default=(220, 20, 40))
     parser.add_argument('--background', type=rgb, default=(245, 245, 245))
     parser.add_argument('--phase-sweep', action='store_true', help='Probe native X phase bins instead of PNG crops')
+    parser.add_argument('--raster-size', choices=['authored', 'nearest', 'floor', 'ceil'],
+                        default='authored', help='PNG crop raster font size (default authored CSS pixels)')
     parser.add_argument('--phase-size', action='append', type=float, help='Repeatable CSS pixel font size')
     parser.add_argument('--phase-steps', type=int, choices=[4, 8, 16, 32, 64], default=16)
     parser.add_argument('--family', action='append', help='Repeatable exact configured family for phase sweeps')
@@ -342,6 +360,8 @@ def main():
         parser.error('directory is required unless --phase-sweep is selected')
     if options.phase_sweep and options.case:
         parser.error('--case selects PNG crop cases; use --family for a phase sweep')
+    if options.phase_sweep and options.raster_size != 'authored':
+        parser.error('--raster-size selects PNG crop paint; phase sweeps use --phase-size')
     report = phase_sweep(options) if options.phase_sweep else probe(options)
     options.output.parent.mkdir(parents=True, exist_ok=True)
     options.output.write_text(json.dumps(report, indent=2) + '\n')
